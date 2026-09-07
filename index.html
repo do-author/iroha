@@ -3640,7 +3640,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.1';
+const APP_VER='10.3';
 
 
 /* =========================================================
@@ -3740,6 +3740,11 @@ function extFor(blob,name,kind){
 }
 async function cloudUploadMedia(m,{scope='post',chatId=null}={}){
   if(!CLOUD.enabled || !m) return m;
+  /* Selection never blocks on metadata decoding, so w/h may still be in
+     flight. Settle it here: the row's width/height columns are written once
+     and never revisited, so anything missed at this moment is missed for
+     good. Waiting costs nothing — the upload itself is far slower. */
+  if(m._geo && typeof m._geo.then==='function'){ try{ await m._geo; }catch(_){} }
   if(m.bucket&&m.path){
     const out={kind:m.kind,bucket:m.bucket,path:m.path,name:m.name||'',dur:m.dur||0};
     /* carried alongside, never inside the payload the DB checks */
@@ -4909,6 +4914,44 @@ async function cloudSaveMediaList(kind, parentId, stored){
   const q=await CLOUD.client.from(spec.table).insert(rows);
   if(q.error) throw q.error;
   return items;
+}
+
+/* width/height are written once, at insert time, and never revisited. So a
+   file whose metadata the browser could not decode while picking it is stored
+   as NULL, and from then on every reader — including other devices and a
+   fresh install — lays the card out from a 16:9 guess and jumps when the
+   picture paints.
+
+   Once the media actually renders we know its true size, so put it back then.
+   Guarded three ways: is('width',null) means a good value can never be
+   overwritten, the path prefix means we only ever touch our own uploads (RLS
+   would reject the rest anyway), and the Set means one attempt per file per
+   session. */
+const MEDIA_SIZE_BACKFILLED=new Set();
+function mediaBackfillTarget(key){
+  const i=String(key||'').indexOf(':');
+  if(i<1) return null;
+  const bucket=key.slice(0,i), path=key.slice(i+1);
+  if(!path) return null;
+  const seg=path.split('/');
+  /* iroha-dm paths are chatId/senderId/file */
+  if(bucket==='iroha-dm') return seg[1]===CLOUD.userId?{table:'message_media',bucket,path}:null;
+  /* iroha-public paths are userId/scope/file */
+  if(bucket!=='iroha-public'||seg[0]!==CLOUD.userId) return null;
+  const table=seg[1]==='reply'?'reply_media':seg[1]==='post'?'post_media':null;
+  return table?{table,bucket,path}:null;
+}
+async function cloudBackfillMediaSize(key,w,h){
+  if(!CLOUD.enabled||!CLOUD.userId||!validMediaWH(w,h)) return;
+  if(MEDIA_SIZE_BACKFILLED.has(key)) return;
+  const t=mediaBackfillTarget(key); if(!t) return;
+  MEDIA_SIZE_BACKFILLED.add(key);
+  try{
+    const q=await CLOUD.client.from(t.table)
+      .update({width:Math.round(w),height:Math.round(h)})
+      .eq('bucket',t.bucket).eq('path',t.path).is('width',null);
+    if(q.error) throw q.error;
+  }catch(e){ cloudErr('media size backfill',e); }
 }
 
 /* Upload every attachment for one parent, in order. */
@@ -8905,11 +8948,15 @@ function describePickedFile(f){
      post JSON/DB payload, but cloudUploadMedia can use it directly. */
   try{Object.defineProperty(media,'_file',{value:f,configurable:true});}catch(_){}
   if(kind==='image'||kind==='video'){
-    pickedVisualGeometry(kind,media.src).then(g=>{
+    const geo=pickedVisualGeometry(kind,media.src).then(g=>{
       /* The caller keeps this same object reference, so dimensions can arrive
          in the background without delaying the user's file selection. */
       if(g){media.w=g.w;media.h=g.h;}
     }).catch(()=>{});
+    /* Non-enumerable like _file, so it never reaches the DB payload. The
+       uploader awaits this rather than reading w/h whenever it happens to get
+       there — otherwise a quick send stores width/height as NULL for good. */
+    try{Object.defineProperty(media,'_geo',{value:geo,configurable:true});}catch(_){}
   }
   return media;
 }
@@ -9138,6 +9185,10 @@ function wireFeedMediaStability(root){
          now was reserved from a guess, so correct it here or the card visibly
          jumps the moment the picture paints. */
       if(!validMediaWH(w,h)) return;
+      /* And remembering locally only helps this device. If the row went up
+         without a size, put the real one back so every other reader reserves
+         the correct box before loading anything. */
+      cloudBackfillMediaSize(key,w,h);
       if(box.dataset.feedMediaSized==='1') return;
       box.dataset.feedMediaSized='1';
       box.style.maxWidth=`${Math.max(80,Math.min(2400,340*(w/h))).toFixed(2)}px`;
