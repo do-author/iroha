@@ -9529,7 +9529,7 @@ let FEED_VIDEO_ACTIVE=null;
 let FEED_VIDEO_AUTOPLAY_CLEANUP=null;
 let FEED_VIDEO_AUTOPLAY_RAF=0;
 const FEED_VIDEO_CHROME_TIMERS=new WeakMap();
-const FEED_VIDEO_CHROME_HIDE_MS=500;
+const FEED_VIDEO_CHROME_HIDE_MS=1000;
 function clearFeedVideoChromeTimer(box){
   if(!box) return;
   const t=FEED_VIDEO_CHROME_TIMERS.get(box);
