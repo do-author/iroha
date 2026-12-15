@@ -1865,6 +1865,7 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   font-size:12.5px; font-weight:800; white-space:nowrap;
 }
 .attbtn.attbtn-rect svg{width:17px;height:17px}
+.tagpick.attpick{display:flex; gap:9px}
 /* 投稿・返信: 添付ボタンの見た目は変えず、配置だけ参考画像に寄せる */
 .compose-input-grid{
   display:grid;
@@ -3671,7 +3672,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.6';
+const APP_VER='10.7';
 
 
 /* =========================================================
@@ -11453,14 +11454,14 @@ function openCompose(){
         <div class="compose-input-main">
           <textarea class="compose-text" id="cmText" maxlength="140" rows="4" placeholder="いま、何を話したい？"></textarea>
           <div class="compose-tools">
-            <div class="attachrow">
-              <button class="attbtn attbtn-rect" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}<span>画像</span></button>
-              <button class="attbtn attbtn-rect" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}<span>音声</span></button>
-            </div>
             <div class="compose-count" id="cmCnt">0/140</div>
           </div>
           <div id="cmAtt"></div>
         </div>
+      </div>
+      <div class="tagpick attpick" style="margin-top:18px">
+        <button class="attbtn attbtn-rect" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}<span>画像</span></button>
+        <button class="attbtn attbtn-rect" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}<span>音声</span></button>
       </div>
       <p class="safety" style="margin-top:22px">${I.shield}<span>出会い募集・連絡先・金銭要求の投稿は禁止です</span></p>
     </div>
