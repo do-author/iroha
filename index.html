@@ -3798,7 +3798,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='11.2';
+const APP_VER='11.3';
 
 
 /* =========================================================
@@ -6834,6 +6834,7 @@ function renderMe(){
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>「＋」から、いまの気持ちを置いてみましょう</p></div>`;
     }else{
       box.innerHTML = profileMediaGridHTML(mine,'画像や動画を付けて投稿すると、ここに並びます');
+      wireFeedMediaStability(box);   /* video thumbnails (first frame + cached JPEG) */
     }
     box.onclick=onPostClick;
   wireCarousels(document);
@@ -6864,7 +6865,7 @@ function profileMediaGridHTML(posts,emptyText){
   const items=profileMediaItems(posts);
   if(!items.length) return `<div class="empty"><h3>画像・動画はまだありません</h3><p>${emptyText}</p></div>`;
   return `<div class="mstrip pgrid"><div class="mstrip-track">${items.map(({p,m})=>
-    `<div class="mstrip-item" data-media-owner="${escAttr(p.u)}">${mediaHTML(m,{owner:p.u,postFiltered:!!p.filtered,stripped:true,loadPriority:'auto'})}</div>`
+    `<div class="mstrip-item" data-media-owner="${escAttr(p.u)}">${mediaHTML(m,{owner:p.u,postFiltered:!!p.filtered,stripped:true,feedStable:true,noVideoAdornment:true,loadPriority:'auto'})}</div>`
   ).join('')}</div></div>`;
 }
 function miniPost(p){
@@ -7151,6 +7152,7 @@ function pushProfile(uid){
       if(profTab==='media'){
         box.innerHTML = profileMediaGridHTML(mine, isMe?'画像や動画を付けて投稿すると、ここに並びます':'公開されると、ここに並びます');
         box.onclick=onPostClick;
+        wireFeedMediaStability(box);   /* video thumbnails (first frame + cached JPEG) */
         return;
       }
       box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
