@@ -3787,6 +3787,27 @@ html[data-theme="night"] body,
 }
 .video-open-indicator svg{width:16px !important; height:16px !important; overflow:visible}
 .video-open-indicator svg path{stroke:currentColor; stroke-width:3; stroke-linejoin:round}
+
+/* post cards (home, profile 投稿, search): a normal large play button in the middle */
+.card .video-open-indicator{
+  left:50% !important; top:50% !important; right:auto !important; bottom:auto !important;
+  transform:translate(-50%,-50%) !important;
+  width:56px !important; height:56px !important; border-radius:50% !important;
+  display:grid; place-items:center;
+  background:rgba(0,0,0,.5) !important;
+  -webkit-backdrop-filter:blur(9px) !important; backdrop-filter:blur(9px) !important;
+  box-shadow:0 3px 16px rgba(0,0,0,.28) !important;
+  filter:none !important;
+}
+.card .video-open-indicator svg{width:22px !important; height:22px !important; margin-left:3px}
+
+/* bottom-right play mark scales with the photo/video it sits on:
+   small in a 3-column grid, clearly visible on a single large DM video */
+.video-open-indicator{
+  width:clamp(18px,12%,44px) !important; height:auto !important; aspect-ratio:1 / 1;
+  right:clamp(6px,3.5%,14px) !important; bottom:clamp(6px,3.5%,14px) !important;
+}
+.video-open-indicator svg{width:82% !important; height:82% !important}
 </style>
 </head>
 <body>
@@ -3811,7 +3832,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='11.4';
+const APP_VER='11.5';
 
 
 /* =========================================================
