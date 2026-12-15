@@ -3616,6 +3616,30 @@ html[data-theme="night"] body,
   .app-loader{transition:none}
 }
 
+
+/* ---------- X-style post list: full-width rows separated by hairlines ---------- */
+.card,
+[data-theme] .card,
+[data-theme] .tabpane[data-pane] .card{
+  background:transparent !important;
+  border:0 !important;
+  border-bottom:1px solid var(--line) !important;
+  border-radius:0 !important;
+  box-shadow:none !important;
+  -webkit-backdrop-filter:none !important;
+  backdrop-filter:none !important;
+  margin:0 -12px !important;
+  padding:14px 16px 12px !important;
+}
+[data-theme="night"] .card,
+[data-theme="night"] .tabpane[data-pane] .card{
+  border-bottom-color:rgba(244,241,255,.13) !important;
+}
+.card.tap:active,
+[data-theme] .tabpane[data-pane] .card.tap:active{
+  transform:none !important;
+  background:rgba(128,128,128,.07) !important;
+}
 </style>
 </head>
 <body>
@@ -3640,7 +3664,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.3';
+const APP_VER='10.4';
 
 
 /* =========================================================
@@ -6186,7 +6210,6 @@ function visiblePosts(){
 
 function postCard(p, opts={}){
   const u=S.users[p.u];
-  const tag=TAGS[p.tag];
   return `<article class="card tap stagger" data-post="${p.id}">
     <div class="p-head">
       <button class="avbtn" data-user="${u.id}" style="display:contents">${uav(p.u,48)}</button>
@@ -6199,7 +6222,6 @@ function postCard(p, opts={}){
         </div>
       <p class="p-body">${esc(p.t)}</p>
       ${mediaGroupHTML(mediaListOf(p),{owner:p.u,loadPriority:opts.mediaPriority||'auto',feedStable:!!opts.feedStable,noVideoAdornment:!!opts.noVideoAdornment,xFeedStrip:true})}
-      ${tag?`<span class="tag ${tag.cls}">${tag.label}</span>`:''}
       ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
       ${p.pending
         ? `<span class="post-send-state">送信中…</span>`
@@ -7566,7 +7588,6 @@ function pushPostDetail(pid){
         </div>
         <p class="pd-body">${esc(p.t)}</p>
         ${mediaGroupHTML(mediaListOf(p),{owner:p.u})}
-        ${TAGS[p.tag]?`<span class="tag ${TAGS[p.tag].cls}">${TAGS[p.tag].label}</span>`:''}
         ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
         <div class="pd-stats">
           <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}件の返信</span></button>
