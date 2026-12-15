@@ -3687,6 +3687,12 @@ html[data-theme="night"] body,
   user-select:none;
   -webkit-user-drag:none;
 }
+
+/* tab switches are instant: no cross-fade that lets the background flash through */
+.tabpane,.tabpane.on,.tabpane.leaving{
+  transition:none !important;
+  transform:none !important;
+}
 </style>
 </head>
 <body>
@@ -3711,7 +3717,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.9';
+const APP_VER='10.10';
 
 
 /* =========================================================
@@ -6180,10 +6186,10 @@ function goTab(id){
     setTimeout(()=>prev.classList.remove('leaving'),180); }
   const existed=!!PANES[id];
   const pane=PANES[id]||buildPane(id);
-  raf(()=>pane.classList.add('on'));
+  pane.classList.add('on');
   /* A newly-built pane already rendered itself. Rendering it again here
      restarted profile/content entrance animations and made the profile tab feel late. */
-  if(existed) refreshPane(id);
+  if(existed) quiet(()=>refreshPane(id));
   moveNavInd(true);
   syncNavBadges();
   $('#navwrap').classList.remove('hide');
@@ -6242,7 +6248,9 @@ function paneHome(p){
     c.classList.add('on');
     S.filter=c.dataset.f; savePrefs();
     c.scrollIntoView({behavior:'smooth', inline:'center', block:'nearest'});
-    renderFeed(true);
+    /* swap the list in place: no card entrance fade on a filter switch */
+    quiet(()=>renderFeed(false));
+    if(typeof navMorph!=='undefined') navMorph.refresh();
   }));
   wireScroll($('#feedScroll',p), $('#homeBar',p));
   attachPTR($('#feedScroll',p), p, refreshFeed);
