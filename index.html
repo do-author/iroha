@@ -3808,6 +3808,18 @@ html[data-theme="night"] body,
   right:clamp(6px,3.5%,14px) !important; bottom:clamp(6px,3.5%,14px) !important;
 }
 .video-open-indicator svg{width:82% !important; height:82% !important}
+
+/* DM single video (not a grid tile): play mark about twice as large */
+.msgrow .bub > .media .video-open-indicator{
+  width:clamp(36px,24%,64px) !important;
+  right:clamp(10px,5%,18px) !important; bottom:clamp(10px,5%,18px) !important;
+}
+
+/* DM: a single (non-grid) video gets a mark about twice as large */
+.msgrow .bub > .media .video-open-indicator{width:clamp(36px,24%,72px) !important}
+
+/* a single DM video (not in a grid): play mark about twice as large */
+.msgrow .bub > .media .video-open-indicator{width:clamp(36px,24%,72px) !important}
 </style>
 </head>
 <body>
