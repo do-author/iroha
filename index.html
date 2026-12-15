@@ -3798,7 +3798,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='11.1';
+const APP_VER='11.2';
 
 
 /* =========================================================
@@ -6946,6 +6946,8 @@ function pop(){
 
   node.classList.remove('in');
   node.classList.add('out');
+  /* a screen being left must not keep playing (e.g. a reply video in post detail) */
+  node.querySelectorAll('video').forEach(v=>{ try{ if(!v.paused) v.pause(); }catch(_){} });
 
   if(!stackEls.length){
     $('#tabsRoot').classList.remove('pushed');
@@ -7783,7 +7785,7 @@ function pushPostDetail(pid){
           ${p.u==='me'?'':`<button class="talkbtn${p.req?' done':''}" data-talk="${p.id}">${I.reply}${p.req?'済み':'話す'}</button>`}
         </div>
         <p class="pd-body">${esc(p.t)}</p>
-        ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered})}
+        ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,feedStable:true})}
         ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
         <div class="pd-stats">
           <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}件の返信</span></button>
@@ -7808,7 +7810,15 @@ function pushPostDetail(pid){
   s.querySelector('.js-back').onclick=()=>{haptic(5);pop();};
   wireScroll(s.querySelector('.js-scroll'), s.querySelector('.navbar'));
   $('#pdMore',s).onclick=()=>openPostMenu(p.id);
+  /* the post's own video plays in place like the feed (動画1), same as the replies */
+  const pdCard=s.querySelector('.pd-card');
+  if(pdCard){ wireFeedVideoButtons(pdCard); wireFeedMediaStability(pdCard); }
   s.addEventListener('click',e=>{
+    if(pdCard && pdCard.contains(e.target)){
+      const fvBox=e.target.closest('.media');
+      if(e.target.closest('[data-feed-video-play],[data-feed-video-expand],[data-feed-video-mute]') ||
+         (fvBox && fvBox.querySelector('video[data-feed-video]'))){ onPostClick(e); return; }
+    }
     const us=e.target.closest('button[data-user]');
     if(us){ pushProfile(us.dataset.user); return; }
     const tk=e.target.closest('button[data-talk]');
@@ -7879,7 +7889,7 @@ function pushPostDetail(pid){
             <span data-ts="${r.ts}">${ago(r.ts)}</span>
             <button class="p-more" data-repmore="${p.id}:${i}" aria-label="その他">${I.dots}</button></div>
           ${r.t?`<p class="rep-body">${r.to&&S.users[r.to]?`<span class="mention">@${esc(S.users[r.to].handle)}</span> `:''}${esc(r.t)}</p>`:''}
-          ${mediaGroupHTML(mediaListOf(r),{owner:r.u})}
+          ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true})}
           <div class="rep-foot">
             <button class="act" data-repreply="${i}">${I.reply}<span class="num">返信</span></button>
             <button class="act${r.liked?' liked':''}" data-replike="${i}">
@@ -7898,7 +7908,13 @@ function pushPostDetail(pid){
         ${expanded?replyHtml:''}
       </div>`;
     }).join('');
+    /* reply videos play in place like the home feed (動画1) */
+    wireFeedVideoButtons(list);
+    wireFeedMediaStability(list);
     list.onclick=e=>{
+      const fvBox=e.target.closest('.media');
+      if(e.target.closest('[data-feed-video-play],[data-feed-video-expand],[data-feed-video-mute]') ||
+         (fvBox && fvBox.querySelector('video[data-feed-video]'))){ onPostClick(e); return; }
       const mt=e.target.closest('[data-mutedreply]');
       if(mt){
         const i=+mt.dataset.mutedreply, r=p.rep[i]; if(!r) return;
@@ -9511,7 +9527,7 @@ let FEED_VIDEO_ACTIVE=null;
 let FEED_VIDEO_AUTOPLAY_CLEANUP=null;
 let FEED_VIDEO_AUTOPLAY_RAF=0;
 const FEED_VIDEO_CHROME_TIMERS=new WeakMap();
-const FEED_VIDEO_CHROME_HIDE_MS=2300;
+const FEED_VIDEO_CHROME_HIDE_MS=500;
 function clearFeedVideoChromeTimer(box){
   if(!box) return;
   const t=FEED_VIDEO_CHROME_TIMERS.get(box);
@@ -9572,7 +9588,7 @@ function toggleFeedVideoPlay(btn){
   const box=btn.closest('.media'); const v=box&&box.querySelector('video[data-feed-video]');
   if(!v) return;
   if(v.paused||v.ended){
-    document.querySelectorAll('#feed video[data-feed-video]').forEach(o=>{ if(o!==v&&!o.paused){ try{o.pause()}catch(_){} } });
+    document.querySelectorAll('video[data-feed-video]').forEach(o=>{ if(o!==v&&!o.paused){ try{o.pause()}catch(_){} } });
     stopAudio();
     v.muted=FEED_VIDEO_MUTED;
     FEED_VIDEO_ACTIVE=v;
