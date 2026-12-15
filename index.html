@@ -3737,6 +3737,13 @@ html[data-theme="night"] body,
 .attbtn-rect.cm-filter svg{width:17px;height:17px}
 .attbtn-rect.cm-filter:active{transform:scale(.93)}
 .attbtn-rect.cm-filter.on{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
+
+/* viewer top bar stays black in every theme (night theme gave it a navy glass bar) */
+.media-viewer-screen .media-viewer-nav{
+  background:linear-gradient(to bottom,rgba(0,0,0,.94),rgba(0,0,0,.7),transparent) !important;
+  border-bottom:0 !important; box-shadow:none !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+}
 </style>
 </head>
 <body>
@@ -3761,7 +3768,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.13';
+const APP_VER='11.0';
 
 
 /* =========================================================
@@ -10507,20 +10514,49 @@ function uncaptureViewerPointer(node,id){
   if(have.length) node.dataset.captured=have.join(','); else delete node.dataset.captured;
 }
 
+/* Every photo AND video in the same group, in order, so the viewer can page through all of them. */
 function mediaViewerImageGallery(originEl){
-  if(!originEl || !originEl.isConnected || originEl.tagName!=='IMG') return null;
+  if(!originEl || !originEl.isConnected || (originEl.tagName!=='IMG' && originEl.tagName!=='VIDEO')) return null;
   const strip=originEl.closest('.mstrip');
   if(!strip) return null;
-  const nodes=[...strip.querySelectorAll('.mstrip-item .media:not(.blurred) img')];
+  const nodes=[...strip.querySelectorAll('.mstrip-item .media:not(.blurred) img, .mstrip-item .media:not(.blurred) video')];
   const items=nodes.map(node=>({
     node,
+    kind:node.tagName==='VIDEO'?'video':'image',
+    poster:node.tagName==='VIDEO'?(node.getAttribute('poster')||''):'',
     src:safeAssetUrl(node.currentSrc||node.src,{allowLocal:true})
   })).filter(x=>x.src);
   const index=items.findIndex(x=>x.node===originEl);
   return items.length>1&&index>=0 ? {items,index} : null;
 }
 
-function initMediaViewerImageGallery(s,stage,card,media,gallery,onChange){
+/* Viewer title: the name of whoever posted / sent the media. */
+function mediaViewerOwnerName(node){
+  if(!node || !node.closest) return '';
+  const row=node.closest('.msgrow');
+  if(row){
+    if(row.classList.contains('me')) return S.users.me?.name||'';
+    const scr=row.closest('[data-owner]');
+    return (scr && S.users[scr.dataset.owner]?.name)||'';
+  }
+  const box=node.closest('.rep,.card,.pd-card,article');
+  const uid=box?.querySelector('[data-user]')?.dataset.user;
+  return (uid && S.users[uid]?.name)||'';
+}
+
+/* Paging between a photo and a video crosses viewer types: replace this viewer
+   in place with one for the next item, with no open/close animation. */
+function swapMediaViewer(s,item){
+  if(!s || !item) return;
+  const v=s.querySelector('.media-viewer-video');
+  if(v){ if(typeof s._syncLinkedFeedVideo==='function') s._syncLinkedFeedVideo(); try{ v.pause(); }catch(_){} }
+  releaseViewerPointers(s);
+  const i=stackEls.indexOf(s); if(i>=0) stackEls.splice(i,1);
+  s.remove();
+  openMediaViewer(item.src,item.kind,item.node,{instant:true});
+}
+
+function initMediaViewerImageGallery(s,stage,card,media,gallery,onChange,onSwap){
   if(!gallery||gallery.items.length<2) return null;
   let index=gallery.index;
   let neighbour=null, neighbourMedia=null, neighbourIndex=-1;
@@ -10529,7 +10565,7 @@ function initMediaViewerImageGallery(s,stage,card,media,gallery,onChange){
   const nav=s.querySelector('.media-viewer-nav');
   const title=s.querySelector('.media-viewer-nav .ttl');
 
-  const updateTitle=()=>{ if(title) title.textContent=`写真 ${index+1}/${gallery.items.length}`; };
+  const updateTitle=()=>{};   /* the title is the poster's name and does not change while paging */
   updateTitle();
 
   const stageMetrics=()=>{
@@ -10563,13 +10599,19 @@ function initMediaViewerImageGallery(s,stage,card,media,gallery,onChange){
     removeNeighbour();
     neighbourIndex=target;
     const item=gallery.items[target];
-    neighbour=el(`<div class="media-viewer-card is-image media-viewer-gallery-neighbor">
-      <div class="media-viewer-image-zoom"><img class="media-viewer-image" src="${escAttr(item.src)}" alt="隣の画像" decoding="async"></div>
-    </div>`);
-    neighbourMedia=neighbour.querySelector('img');
+    neighbour=el(item.kind==='video'
+      ? `<div class="media-viewer-card is-video media-viewer-gallery-neighbor">
+          <video class="media-viewer-video" src="${escAttr(item.src)}"${item.poster?` poster="${escAttr(item.poster)}"`:''} muted playsinline preload="metadata"></video>
+        </div>`
+      : `<div class="media-viewer-card is-image media-viewer-gallery-neighbor">
+          <div class="media-viewer-image-zoom"><img class="media-viewer-image" src="${escAttr(item.src)}" alt="隣の画像" decoding="async"></div>
+        </div>`);
+    neighbourMedia=neighbour.querySelector('img,video');
     stage.appendChild(neighbour);
     placeNeighbour();
-    if(!(neighbourMedia.complete&&neighbourMedia.naturalWidth>0)) neighbourMedia.addEventListener('load',placeNeighbour,{once:true});
+    if(item.kind==='video'){
+      if(!(neighbourMedia.readyState>=1&&neighbourMedia.videoWidth>0)) neighbourMedia.addEventListener('loadedmetadata',placeNeighbour,{once:true});
+    }else if(!(neighbourMedia.complete&&neighbourMedia.naturalWidth>0)) neighbourMedia.addEventListener('load',placeNeighbour,{once:true});
     return neighbour;
   };
 
@@ -10636,6 +10678,7 @@ function initMediaViewerImageGallery(s,stage,card,media,gallery,onChange){
     clearTimeout(settleTimer);
     settleTimer=setTimeout(()=>{
       const item=gallery.items[target];
+      if(item.kind==='video' && typeof onSwap==='function'){ onSwap(item); return; }
       const ratio=viewerIntrinsicRatio(neighbourMedia,1);
       index=target; updateTitle();
       card.style.transition='none';
@@ -10691,11 +10734,12 @@ function initMediaViewerImageGallery(s,stage,card,media,gallery,onChange){
   return {enabled:()=>!animating&&gallery.items.length>1,move,end,cancel,index:()=>index};
 }
 
-function openMediaViewer(src,kind,originEl=null){
+function openMediaViewer(src,kind,originEl=null,opts={}){
   if(document.querySelector('.media-viewer-screen:not(.is-closing)')) return;
   const safeSrc=safeAssetUrl(src,{allowLocal:true});
   kind=kind==='video'?'video':'image';
-  const gallery=kind==='image'?mediaViewerImageGallery(originEl):null;
+  const gallery=mediaViewerImageGallery(originEl);
+  const ownerName=mediaViewerOwnerName(originEl);
   if(!safeSrc) return;
   const videoLink=kind==='video'?feedVideoViewerLink(originEl):null;
   if(kind==='video') pauseFeedVideoAutoplay();
@@ -10728,7 +10772,7 @@ function openMediaViewer(src,kind,originEl=null){
     ${body}
     <header class="navbar media-viewer-nav">
       <div class="side"><button class="iconbtn media-viewer-close" type="button" aria-label="閉じる">${I.close}</button></div>
-      <div class="ttl">${kind==='video'?'動画':'写真'}</div>
+      <div class="ttl">${esc(ownerName||(kind==='video'?'動画':'写真'))}</div>
       <div class="side"><button class="iconbtn media-viewer-save is-preparing" type="button" aria-label="保存">${I.save}</button></div>
     </header>
   </section>`);
@@ -10738,7 +10782,9 @@ function openMediaViewer(src,kind,originEl=null){
   const media=s.querySelector(kind==='video'?'.media-viewer-video':'.media-viewer-image');
   const imageZoom=s.querySelector('.media-viewer-image-zoom');
   let imageGestures=null, imageGallery=null;
-  let closing=false, dragY=0, dragAxis='', dragStartX=0, dragStartY=0;
+  let closing=false, dragY=0, dragX=0, dragAxis='', dragStartX=0, dragStartY=0;
+  const galleryTarget=dx=>gallery?(dx<0?gallery.index+1:gallery.index-1):-1;
+  const galleryValid=t=>!!gallery&&t>=0&&t<gallery.items.length;
 
   const fit=()=>layoutMediaViewerCard(stage,card,media,fallbackRatio);
   const finishClose=()=>{
@@ -10840,6 +10886,14 @@ function openMediaViewer(src,kind,originEl=null){
       if(Math.max(Math.abs(dx),Math.abs(dy))<6) return;
       dragAxis=Math.abs(dy)>Math.abs(dx)?'y':'x';
     }
+    /* video in a group: sideways drag pages to the neighbouring photo/video */
+    if(dragAxis==='x' && gallery){
+      e.preventDefault();
+      dragX=galleryValid(galleryTarget(dx))?dx:dx*.28;
+      card.style.transition='none';
+      card.style.transform=`translate3d(${dragX}px,0,0)`;
+      return;
+    }
     if(dragAxis!=='y'||dy<=0) return;
     e.preventDefault();
     dragY=dy;
@@ -10854,6 +10908,19 @@ function openMediaViewer(src,kind,originEl=null){
     if(kind==='image') return;
     if(!dragAxis){ dragStartX=dragStartY=0; return; }
     if(dragAxis==='y'&&dragY>105){ close({drag:true}); return; }
+    if(dragAxis==='x' && gallery){
+      const target=galleryTarget(dragX);
+      const threshold=Math.min(110,Math.max(64,stage.clientWidth*.18));
+      if(galleryValid(target) && Math.abs(dragX)>=threshold){
+        const dist=Math.max(280,stage.clientWidth+18);
+        card.style.transition='transform 220ms cubic-bezier(.3,.7,.2,1)';
+        card.style.transform=`translate3d(${dragX<0?-dist:dist}px,0,0)`;
+        dragStartX=dragStartY=dragY=dragX=0; dragAxis='';
+        setTimeout(()=>swapMediaViewer(s,gallery.items[target]),215);
+        return;
+      }
+      dragX=0;
+    }
     card.classList.remove('is-dragging');
     card.style.transition='transform 360ms var(--spring)';
     card.style.transform='translate3d(0,0,0) scale(1)';
@@ -10873,15 +10940,25 @@ function openMediaViewer(src,kind,originEl=null){
         currentViewerSrc=item.src;
         fallbackRatio=ratio>0?ratio:fallbackRatio;
         prepareCurrentSave();
-      });
+      },item=>swapMediaViewer(s,item));
     }
     imageGestures=initIrohaImageViewerGestures(
       s,stage,card,imageZoom,()=>close({imageGesture:true}),imageGallery
     );
   }
-  push(s);
-  fit();
-  requestAnimationFrame(()=>requestAnimationFrame(()=>animateMediaViewerFromOrigin(s,card,originEl)));
+  if(opts.instant){
+    /* swapped in from a neighbouring item: appear in place, no open animation */
+    s.style.transition='none';
+    s.classList.add('in');
+    const nv=s.querySelector('.media-viewer-nav'); if(nv) nv.style.transition='none';
+    push(s);
+    fit();
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{ s.style.transition=''; if(nv) nv.style.transition=''; }));
+  }else{
+    push(s);
+    fit();
+    requestAnimationFrame(()=>requestAnimationFrame(()=>animateMediaViewerFromOrigin(s,card,originEl)));
+  }
 
   const readyEvent=kind==='video'?'loadedmetadata':'load';
   const ready=kind==='video'
