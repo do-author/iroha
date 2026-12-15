@@ -1858,6 +1858,13 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .attbtn svg{width:20px;height:20px}
 .attbtn:active{transform:scale(.93)}
 .attbtn[disabled]{opacity:.4}
+/* post composer: same square-cornered outline as the old category options, with a label */
+.attbtn.attbtn-rect{
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  min-width:84px; padding:9px 14px; border-radius:10px;
+  font-size:12.5px; font-weight:800; white-space:nowrap;
+}
+.attbtn.attbtn-rect svg{width:17px;height:17px}
 /* 投稿・返信: 添付ボタンの見た目は変えず、配置だけ参考画像に寄せる */
 .compose-input-grid{
   display:grid;
@@ -3664,7 +3671,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.5';
+const APP_VER='10.6';
 
 
 /* =========================================================
@@ -6166,11 +6173,7 @@ const FILTERS=[
   {id:'fav',      label:'お気に入り'},
   {id:'new',      label:'新着'},
   {id:'image',    label:'画像'},
-  {id:'audio',    label:'音声'},
-  {id:'zatsudan', label:'雑談'},
-  {id:'soudan',   label:'相談'},
-  {id:'shumi',    label:'趣味'},
-  {id:'shitsumon',label:'質問'}
+  {id:'audio',    label:'音声'}
 ];
 
 function paneHome(p){
@@ -11451,17 +11454,13 @@ function openCompose(){
           <textarea class="compose-text" id="cmText" maxlength="140" rows="4" placeholder="いま、何を話したい？"></textarea>
           <div class="compose-tools">
             <div class="attachrow">
-              <button class="attbtn" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}</button>
-              <button class="attbtn" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}</button>
+              <button class="attbtn attbtn-rect" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}<span>画像</span></button>
+              <button class="attbtn attbtn-rect" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}<span>音声</span></button>
             </div>
             <div class="compose-count" id="cmCnt">0/140</div>
           </div>
           <div id="cmAtt"></div>
         </div>
-      </div>
-      <h4 style="margin:18px 0 10px;font-size:13px;font-weight:800">カテゴリー</h4>
-      <div class="tagpick" id="cmTags">
-        ${Object.entries(TAGS).map(([k,v],i)=>`<button class="tagopt${i===0?' on':''}" data-t="${k}">${v.label}</button>`).join('')}
       </div>
       <p class="safety" style="margin-top:22px">${I.shield}<span>出会い募集・連絡先・金銭要求の投稿は禁止です</span></p>
     </div>
@@ -11513,10 +11512,6 @@ function openCompose(){
     if(k==='audio') openRecorder(addAtts);
     else pickMedia('image/*,video/*', addAtts, {multiple:true, max:MEDIA_MAX-atts.length});
   }));
-  $$('.tagopt',m).forEach(b=>b.addEventListener('click',()=>{
-    haptic(6); tag=b.dataset.t;
-    $$('.tagopt',m).forEach(x=>x.classList.toggle('on',x===b));
-  }));
   $('#cmNo',m).onclick=close;
   $('#cmGo',m).onclick=()=>{
     if(sending) return;
@@ -11525,7 +11520,7 @@ function openCompose(){
     const left=categoryCooldownLeft(tag);
     if(left>0){
       const sec=Math.max(1,Math.ceil(left/1000));
-      toast(`「${TAGS[tag]?.label||'このカテゴリー'}」はあと${sec}秒待ってください`);
+      toast(`投稿はあと${sec}秒待ってください`);
       haptic(5);
       return;
     }
