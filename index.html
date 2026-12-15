@@ -3648,6 +3648,45 @@ html[data-theme="night"] body,
   transform:none !important;
   background:rgba(128,128,128,.07) !important;
 }
+
+/* media viewer: always a black backdrop, whatever the app theme */
+.media-viewer-screen{
+  --bg:#000; --ink:#fff; --ink-2:rgba(255,255,255,.78); --ink-3:rgba(255,255,255,.55);
+  --line:rgba(255,255,255,.14); --field:rgba(255,255,255,.12);
+  color:#fff;
+}
+.media-viewer-screen .media-viewer-backdrop{
+  background:#000 !important;
+  -webkit-backdrop-filter:none; backdrop-filter:none;
+}
+
+/* DM photos/videos: shown on their own like common messengers, no bubble around them */
+.msgrow .bub.media-only,
+.msgrow.me .bub.media-only,
+.msgrow:not(.me) .bub.media-only{
+  padding:0 !important;
+  background:transparent !important;
+  border:0 !important;
+  box-shadow:none !important;
+  -webkit-backdrop-filter:none !important;
+  backdrop-filter:none !important;
+  border-radius:18px !important;
+}
+.msgrow .bub.media-only .media,
+.msgrow .bub.media-only .media-off{
+  border-radius:18px;
+  overflow:hidden;
+  max-width:240px;
+}
+.msgrow .bub.media-only .mstrip{border-radius:18px; overflow:hidden}
+/* own messages: long-press opens iroha's unsend menu instead of the OS image menu */
+.msgrow.me .media img,
+.msgrow.me .media video{
+  -webkit-touch-callout:none;
+  -webkit-user-select:none;
+  user-select:none;
+  -webkit-user-drag:none;
+}
 </style>
 </head>
 <body>
@@ -3672,7 +3711,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.7';
+const APP_VER='10.9';
 
 
 /* =========================================================
@@ -5767,7 +5806,7 @@ function holdMenu(node, fn, ms=460){
     /* Images/videos use the native iOS long-press menu for Save to Photos.
        Do not let iroha's own message hold-menu steal that gesture. */
     const pressTarget=e.target instanceof Element ? e.target : null;
-    if(pressTarget && pressTarget.closest('.media:not(.blurred) img, .media:not(.blurred) video')){
+    if(pressTarget && !node.classList.contains('msgrow') && pressTarget.closest('.media:not(.blurred) img, .media:not(.blurred) video')){
       clearGesture(false);
       return;
     }
@@ -6173,7 +6212,7 @@ function refreshPane(id){
 const FILTERS=[
   {id:'fav',      label:'お気に入り'},
   {id:'new',      label:'新着'},
-  {id:'image',    label:'画像'},
+  {id:'image',    label:'画像・動画'},
   {id:'audio',    label:'音声'}
 ];
 
@@ -6292,7 +6331,7 @@ function renderFeed(animate){
       ? feedLoadingHTML()
       : list.length
         ? list.map((p,i)=>postCard(p,{mediaPriority:i<6?'high':'low',feedStable:true})).join('')
-        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':S.filter==='image'?'画像の投稿はまだありません':S.filter==='audio'?'音声の投稿はまだありません':'まだ投稿がありません'}</h3>
+        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':S.filter==='image'?'画像・動画の投稿はまだありません':S.filter==='audio'?'音声の投稿はまだありません':'まだ投稿がありません'}</h3>
            <p>${S.filter==='fav'?'プロフィールからお気に入りに登録すると、ここに投稿がまとまります':'最初のひとことを置いてみませんか'}</p></div>`;
     wirePostActions(feed);
     wireFeedMediaStability(feed);
@@ -7525,7 +7564,7 @@ function appendMsg(th,c,m,animate,i=0){
 
   const row=el(`<div class="msgrow${m.me?' me':''}${sendClass}${animate?' dm-new-message':''}" data-mid="${esc(key)}" data-day="${esc(day)}" data-msg-ts="${m.ts}">
     ${m.me?uav('me',30):uav(c.u,30)}
-    <div class="bub${m.media?' has-media':''}">${m.media?dmLazyMediaHTML(m):''}${m.t?esc(m.t):''}</div>
+    <div class="bub${m.media?' has-media':''}${m.media&&!m.t&&m.media.kind!=='audio'?' media-only':''}">${m.media?dmLazyMediaHTML(m):''}${m.t?esc(m.t):''}</div>
     ${timeHTML}
   </div>`);
 
@@ -11460,7 +11499,7 @@ function openCompose(){
         </div>
       </div>
       <div class="tagpick attpick" style="margin-top:18px">
-        <button class="attbtn attbtn-rect" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}<span>画像</span></button>
+        <button class="attbtn attbtn-rect" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}<span>画像・動画</span></button>
         <button class="attbtn attbtn-rect" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}<span>音声</span></button>
       </div>
       <p class="safety" style="margin-top:22px">${I.shield}<span>出会い募集・連絡先・金銭要求の投稿は禁止です</span></p>
