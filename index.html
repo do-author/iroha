@@ -3664,7 +3664,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.4';
+const APP_VER='10.5';
 
 
 /* =========================================================
@@ -3820,12 +3820,20 @@ const DM_HISTORY_TRIGGER_PX=620;
 const HOME_PRIORITY_POSTS=10;
 const HOME_PRIORITY_MEDIA_WAIT_MS=900;
 
+/* media category of a post: audio / image (image or video) / none.
+   Decided from what is attached when the post is made. */
+function mediaCatOf(kinds){
+  if(kinds.includes('audio')) return 'audio';
+  if(kinds.some(k=>k==='image'||k==='video')) return 'image';
+  return '';
+}
 function rawPostVisibleForCurrentHome(p){
   const uid=localKey(p.author_id);
   if(S.blocked.includes(uid) || S.muted.includes(uid)) return false;
   if(p.archived && uid!=='me') return false;
   if(S.filter==='fav') return !!S.users[uid]?.fav;
-  if(S.filter==='osusume') return !p.archived;
+  if(S.filter==='new') return !p.archived;
+  if(S.filter==='image'||S.filter==='audio') return mediaCatOf(p.media?[p.media.kind]:[])===S.filter;
   return (p.tag||'hitorigoto')===S.filter;
 }
 
@@ -5425,7 +5433,7 @@ const now = Date.now();
 const S = {
   theme:'night',
   tab:'home',
-  filter:'osusume',
+  filter:'new',
   media:'safety',
   quiet:false,
   quietUntil:0,
@@ -5481,7 +5489,8 @@ function loadPrefs(){
     if(['night','light','dark'].includes(p.themeChoiceV2)) S.theme=p.themeChoiceV2;
     else if(p.theme==='dark') S.theme='dark';
     else S.theme='night';
-    if(['osusume','new','fav'].includes(p.filter)) S.filter=p.filter;
+    if(p.filter==='osusume') S.filter='new';
+    else if(['new','fav','image','audio'].includes(p.filter)) S.filter=p.filter;
     if(['safety','raw','hide'].includes(p.media)) S.media=p.media;
     const savedQuietUntil=Number(p.quietUntil)||0;
     S.quietUntil=savedQuietUntil>Date.now()?savedQuietUntil:0;
@@ -6155,7 +6164,9 @@ function refreshPane(id){
    ========================================================= */
 const FILTERS=[
   {id:'fav',      label:'お気に入り'},
-  {id:'osusume',  label:'おすすめ'},
+  {id:'new',      label:'新着'},
+  {id:'image',    label:'画像'},
+  {id:'audio',    label:'音声'},
   {id:'zatsudan', label:'雑談'},
   {id:'soudan',   label:'相談'},
   {id:'shumi',    label:'趣味'},
@@ -6204,7 +6215,8 @@ function visiblePosts(){
     !(p.arch && p.u!=='me')          /* archived posts stay visible only to me */
   );
   if(S.filter==='fav') return list.filter(p=>S.users[p.u]&&S.users[p.u].fav);
-  if(S.filter==='osusume') return list.filter(p=>!p.arch);
+  if(S.filter==='new') return list.filter(p=>!p.arch);
+  if(S.filter==='image'||S.filter==='audio') return list.filter(p=>mediaCatOf(mediaListOf(p).map(m=>m.kind))===S.filter);
   return list.filter(p=>p.tag===S.filter);
 }
 
@@ -6276,7 +6288,7 @@ function renderFeed(animate){
       ? feedLoadingHTML()
       : list.length
         ? list.map((p,i)=>postCard(p,{mediaPriority:i<6?'high':'low',feedStable:true})).join('')
-        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':'まだ投稿がありません'}</h3>
+        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':S.filter==='image'?'画像の投稿はまだありません':S.filter==='audio'?'音声の投稿はまだありません':'まだ投稿がありません'}</h3>
            <p>${S.filter==='fav'?'プロフィールからお気に入りに登録すると、ここに投稿がまとまります':'最初のひとことを置いてみませんか'}</p></div>`;
     wirePostActions(feed);
     wireFeedMediaStability(feed);
