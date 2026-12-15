@@ -3724,6 +3724,19 @@ html[data-theme="night"] body,
 
 /* DM grid: one "restore filter" button for the whole group, on the last tile */
 .mstrip-dmgrid .mstrip-item:not(:last-child) .media-filter-restore{display:none}
+
+/* composer: poster filter switch (only while a photo/video is attached) */
+.attbtn-rect.cm-filter{
+  flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  min-width:84px; padding:9px 14px; border-radius:10px;
+  font-size:12.5px; font-weight:800; white-space:nowrap;
+  border:1.5px solid var(--line); color:var(--ink-2); background:transparent;
+  transition:transform var(--dur-2) var(--spring), background-color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
+}
+.attbtn-rect.cm-filter[hidden]{display:none}
+.attbtn-rect.cm-filter svg{width:17px;height:17px}
+.attbtn-rect.cm-filter:active{transform:scale(.93)}
+.attbtn-rect.cm-filter.on{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
 </style>
 </head>
 <body>
@@ -3748,7 +3761,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='10.11';
+const APP_VER='10.13';
 
 
 /* =========================================================
@@ -3982,7 +3995,7 @@ async function cloudPaintPriorityHome(sb,me,posts){
   const quick=[];
   for(const row of priorityRows){
     quick.push({
-      id:row.id,u:localKey(row.author_id),t:row.body||'',tag:row.tag||'hitorigoto',
+      id:row.id,u:localKey(row.author_id),t:row.body||'',tag:row.tag||'hitorigoto',filtered:!!row.filtered,
       media:await cloudHydrateMedia(row.media),ts:new Date(row.created_at).getTime(),
       likes:likes.get(row.id)||0,replies:replies.get(row.id)||0,liked:liked.has(row.id),
       req:isPostRequested(row.id),rep:[],arch:!!row.archived,cloud:true,_priorityShell:true
@@ -4487,7 +4500,7 @@ async function cloudFetchProfileReplies(uid){
   const freshOnes=[];
   for(const row of parents){
     const rep=repsByPost.get(row.id)||[];
-    const fresh={id:row.id,u:localKey(row.author_id),t:row.body||'',tag:row.tag||'hitorigoto',
+    const fresh={id:row.id,u:localKey(row.author_id),t:row.body||'',tag:row.tag||'hitorigoto',filtered:!!row.filtered,
       media:await cloudHydrateMedia(row.media),ts:new Date(row.created_at).getTime(),
       likes:likesByPost.get(row.id)||0,replies:rep.length,liked:myPostLikes.has(row.id),
       req:isPostRequested(row.id),rep,arch:!!row.archived,cloud:true};
@@ -4582,7 +4595,7 @@ function cloudViewSignature(){
     .map(u=>[u.id,u.name,u.handle,u.bio,u.av,u.gender,u.img||'',u.banner||'',u.dmPolicy||'all',u.isActive!==false,!!u.fav,!!u.favMe,u.posts||0,u.replies||0,u.talks||0])
     .sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
   const posts=S.posts.filter(p=>p.cloud).map(p=>[
-    p.id,p.u,p.t,p.tag,p.ts,p.likes,p.replies,!!p.liked,!!p.arch,
+    p.id,p.u,p.t,p.tag,p.ts,p.likes,p.replies,!!p.liked,!!p.arch,!!p.filtered,
     (p.rep||[]).map(r=>[r.id,r.u,r.t,r.to||'',r.ts,r.likes,!!r.liked])
   ]);
   const chats=S.chats.filter(c=>c.cloud).map(c=>[
@@ -4719,7 +4732,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     const remotePosts=[];
     for(const p of posts){
       const rep=repsByPost.get(p.id)||[];
-      const lp={id:p.id,u:localKey(p.author_id),t:p.body||'',tag:p.tag||'hitorigoto',media:await cloudHydrateMedia(p.media),
+      const lp={id:p.id,u:localKey(p.author_id),t:p.body||'',tag:p.tag||'hitorigoto',filtered:!!p.filtered,media:await cloudHydrateMedia(p.media),
         ts:new Date(p.created_at).getTime(),likes:likesByPost.get(p.id)||0,replies:rep.length,liked:myPostLikes.has(p.id),
         req:isPostRequested(p.id),rep,arch:!!p.archived,cloud:true};
       remotePosts.push(lp); if(S.users[lp.u]) S.users[lp.u].posts=(S.users[lp.u].posts||0)+1;
@@ -5082,7 +5095,14 @@ async function cloudUploadAll(list, opts){
 async function cloudCreatePost(p){
   if(!CLOUD.enabled) return p;
   const stored=await cloudUploadAll(mediaListOf(p),{scope:'post'});
-  const r=await CLOUD.client.from('posts').insert({id:p.id,author_id:CLOUD.userId,body:p.t||'',tag:p.tag,media:mediaPayload(stored[0])||null,archived:false}).select().single();
+  const row={id:p.id,author_id:CLOUD.userId,body:p.t||'',tag:p.tag,media:mediaPayload(stored[0])||null,archived:false};
+  if(p.filtered) row.filtered=true;
+  let r=await CLOUD.client.from('posts').insert(row).select().single();
+  if(r.error && p.filtered && /filtered/i.test(String(r.error.message||''))){
+    /* posts.filtered column not added yet: post anyway, without the poster filter */
+    delete row.filtered;
+    r=await CLOUD.client.from('posts').insert(row).select().single();
+  }
   if(r.error) throw r.error;
   p.id=r.data.id;
   p.ts=r.data.created_at?new Date(r.data.created_at).getTime():p.ts;
@@ -5800,7 +5820,7 @@ function toast(msg){
 
 /* press and hold — used for the chat row actions */
 function holdMenu(node, fn, ms=460){
-  let t=null, sx=0, sy=0, active=false, pid=null, fired=false;
+  let t=null, sx=0, sy=0, active=false, pid=null, fired=false, viaTouch=false;
 
   const detachGlobal=()=>{
     document.removeEventListener('pointerup',globalEnd,true);
@@ -5808,7 +5828,7 @@ function holdMenu(node, fn, ms=460){
   };
   const clearGesture=(keepFired=false)=>{
     if(t){ clearTimeout(t); t=null; }
-    active=false; pid=null;
+    active=false; pid=null; viaTouch=false;
     detachGlobal();
     if(!keepFired) fired=false;
   };
@@ -5847,6 +5867,9 @@ function holdMenu(node, fn, ms=460){
       clearGesture(false);
       return;
     }
+    /* DM photos on touch screens are handled by the touch path below: iOS cancels
+       pointer events on a long-pressed <img> (drag / Live Text), videos are unaffected. */
+    if(pressTarget && e.pointerType!=='mouse' && node.classList.contains('msgrow') && pressTarget.closest('.media img')) return;
 
     clearGesture(false);
     sx=e.clientX; sy=e.clientY; active=true; pid=e.pointerId;
@@ -5869,10 +5892,44 @@ function holdMenu(node, fn, ms=460){
   node.addEventListener('pointerleave',e=>{
     if(active && e.pointerId===pid) clearGesture(false);
   });
-  node.addEventListener('lostpointercapture',()=>clearGesture(false));
+  node.addEventListener('lostpointercapture',()=>{ if(!viaTouch) clearGesture(false); });
   node.addEventListener('contextmenu',e=>{
     if(active || fired) e.preventDefault();
   });
+
+  /* Touch path for DM photos: timed from touchstart/touchend, which iOS keeps
+     delivering even after it cancels the pointer stream on an image. */
+  if(node.classList.contains('msgrow')){
+    node.addEventListener('dragstart',e=>{ if(e.target.closest && e.target.closest('.media img')) e.preventDefault(); });
+    node.addEventListener('touchstart',e=>{
+      const tg=e.target instanceof Element ? e.target.closest('.media img') : null;
+      if(!tg || e.touches.length!==1) return;
+      clearGesture(false);
+      const tc=e.touches[0];
+      sx=tc.clientX; sy=tc.clientY; active=true; viaTouch=true;
+      t=setTimeout(()=>{
+        if(!active) return;
+        t=null; fired=true;
+        haptic(16);
+        fn();
+      },ms);
+    },{passive:true});
+    node.addEventListener('touchmove',e=>{
+      if(!active || !viaTouch) return;
+      const tc=e.touches[0]; if(!tc) return;
+      if(Math.abs(tc.clientX-sx)>8 || Math.abs(tc.clientY-sy)>8) clearGesture(false);
+    },{passive:true});
+    node.addEventListener('touchend',e=>{
+      if(!viaTouch && !fired) return;
+      const wasFired=fired;
+      clearGesture(wasFired);
+      if(wasFired){
+        if(e.cancelable) e.preventDefault();   /* no viewer-opening tap after the menu */
+        setTimeout(()=>{ fired=false; },350);
+      }
+    });
+    node.addEventListener('touchcancel',()=>{ if(viaTouch && !fired) clearGesture(false); });
+  }
 }
 
 /* ---------- ripple ---------- */
@@ -6315,7 +6372,7 @@ function postCard(p, opts={}){
           <button class="p-more" data-more="${p.id}" aria-label="その他">${I.dots}</button>
         </div>
       <p class="p-body">${esc(p.t)}</p>
-      ${mediaGroupHTML(mediaListOf(p),{owner:p.u,loadPriority:opts.mediaPriority||'auto',feedStable:!!opts.feedStable,noVideoAdornment:!!opts.noVideoAdornment,xFeedStrip:true})}
+      ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,loadPriority:opts.mediaPriority||'auto',feedStable:!!opts.feedStable,noVideoAdornment:!!opts.noVideoAdornment,xFeedStrip:true})}
       ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
       ${p.pending
         ? `<span class="post-send-state">送信中…</span>`
@@ -7681,7 +7738,7 @@ function pushPostDetail(pid){
           ${p.u==='me'?'':`<button class="talkbtn${p.req?' done':''}" data-talk="${p.id}">${I.reply}${p.req?'済み':'話す'}</button>`}
         </div>
         <p class="pd-body">${esc(p.t)}</p>
-        ${mediaGroupHTML(mediaListOf(p),{owner:p.u})}
+        ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered})}
         ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
         <div class="pd-stats">
           <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}件の返信</span></button>
@@ -9842,6 +9899,8 @@ function mediaHTML(m, opts={}){
   if(m.kind==='audio') return audioHTML(m);
 
   let mode=mediaMode(m);
+  /* the poster asked for a filter: blur it even for viewers on "そのまま表示" */
+  if(opts.postFiltered && mode==='show') mode='blur';
 
   /* A just-selected upload is always previewed raw. My own posted media also skips safety blur. */
   if(opts.forceShow) mode='show';
@@ -9905,7 +9964,7 @@ function mediaHTML(m, opts={}){
       <div class="veil">${I.eye}<span>タップして表示<small>セーフティ表示がオンです</small></span></div></div>`;
 
   /* Only media that was manually revealed gets X-style “restore filter”. */
-  const restore = wasRevealed && S.media==='safety' && !opts.forceShow && opts.owner!=='me'
+  const restore = wasRevealed && (S.media==='safety'||opts.postFiltered) && S.media!=='hide' && !opts.forceShow && opts.owner!=='me'
     ? `<button class="media-filter-restore" data-restore-filter type="button">${I.eyeoff}<span>フィルターを戻す</span></button>` : '';
 
   const keyData = restore ? ` data-media-key="${keyAttr}"` : '';
@@ -10862,7 +10921,7 @@ function restoreMediaFilterByAttr(keyAttr){
   let key='';
   try{ key=decodeURIComponent(keyAttr||''); }catch(_){ key=keyAttr||''; }
   if(key) REVEALED_MEDIA.delete(key);
-  if(S.media!=='safety') return;
+  if(S.media==='hide') return;
   $$('[data-media-key]').forEach(node=>{
     if(node.dataset.mediaKey!==keyAttr) return;
     node.classList.add('blurred');
@@ -11558,6 +11617,7 @@ function openCompose(){
       <div class="tagpick attpick" style="margin-top:18px">
         <button class="attbtn attbtn-rect" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}<span>画像・動画</span></button>
         <button class="attbtn attbtn-rect" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}<span>音声</span></button>
+        <button class="attbtn-rect cm-filter" id="cmFilter" type="button" aria-pressed="false" hidden>${I.shield}<span>フィルター</span></button>
       </div>
       <p class="safety" style="margin-top:22px">${I.shield}<span>出会い募集・連絡先・金銭要求の投稿は禁止です</span></p>
     </div>
@@ -11567,7 +11627,8 @@ function openCompose(){
   void m.offsetHeight;
   m.classList.add('on');
 
-  let tag='hitorigoto', atts=[], sending=false;
+  let tag='hitorigoto', atts=[], sending=false, filterOn=false;
+  const hasVisual=()=>atts.some(a=>a.kind==='image'||a.kind==='video');
   const ta=$('#cmText',m), go=$('#cmGo',m), attBox=$('#cmAtt',m);
   const sync=()=>{ go.disabled = sending || (ta.value.trim().length===0 && !atts.length); };
   ta.addEventListener('input',()=>{
@@ -11597,12 +11658,25 @@ function openCompose(){
     $$('.attbtn',m).forEach(b=>{
       b.disabled = full || (b.dataset.att==='audio' && atts.length>0);
     });
+    /* the filter switch exists only while a photo/video is attached */
+    const fb=$('#cmFilter',m);
+    if(fb){
+      if(!hasVisual()) filterOn=false;
+      fb.hidden=!hasVisual();
+      fb.classList.toggle('on',filterOn);
+      fb.setAttribute('aria-pressed',filterOn?'true':'false');
+    }
     sync(); fitBars(m);
   }
   function addAtts(v){
     pushAttachments(atts,v);
     paintAtts();
   }
+  $('#cmFilter',m).addEventListener('click',()=>{
+    haptic(6);
+    filterOn=!filterOn;
+    paintAtts();
+  });
   $$('.attbtn',m).forEach(b=>b.addEventListener('click',()=>{
     haptic(7);
     const k=b.dataset.att;
@@ -11626,7 +11700,8 @@ function openCompose(){
     const cooldownStamp=startCategoryCooldown(tag);
 
     const post={id:newRowId(), u:'me', t, tag, ts:Date.now(),
-      likes:0, replies:0, liked:false, req:false, rep:[], arch:false, pending:true};
+      likes:0, replies:0, liked:false, req:false, rep:[], arch:false, pending:true,
+      filtered: filterOn && hasVisual()};
     setMediaList(post, atts);
     S.posts.unshift(post);
     const newId=post.id;
