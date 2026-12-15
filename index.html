@@ -3774,6 +3774,19 @@ html[data-theme="night"] body,
 
 /* viewer: gestures are taken on the whole stage, so the empty area must not scroll/zoom the page */
 .media-viewer-stage{touch-action:none}
+
+/* every video play mark: small rounded triangle at the bottom-right, with a soft shadow to stay visible */
+.video-open-indicator{
+  left:auto !important; top:auto !important; right:8px !important; bottom:8px !important;
+  transform:none !important;
+  width:20px !important; height:20px !important; border-radius:0 !important;
+  background:none !important; box-shadow:none !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+  color:#fff;
+  filter:drop-shadow(0 1px 2px rgba(0,0,0,.65)) drop-shadow(0 0 6px rgba(0,0,0,.35));
+}
+.video-open-indicator svg{width:16px !important; height:16px !important; overflow:visible}
+.video-open-indicator svg path{stroke:currentColor; stroke-width:3; stroke-linejoin:round}
 </style>
 </head>
 <body>
@@ -3798,7 +3811,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='11.3';
+const APP_VER='11.4';
 
 
 /* =========================================================
@@ -7787,7 +7800,7 @@ function pushPostDetail(pid){
           ${p.u==='me'?'':`<button class="talkbtn${p.req?' done':''}" data-talk="${p.id}">${I.reply}${p.req?'済み':'話す'}</button>`}
         </div>
         <p class="pd-body">${esc(p.t)}</p>
-        ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,feedStable:true})}
+        ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,feedStable:true,inlineVideo:true})}
         ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
         <div class="pd-stats">
           <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}件の返信</span></button>
@@ -7891,7 +7904,7 @@ function pushPostDetail(pid){
             <span data-ts="${r.ts}">${ago(r.ts)}</span>
             <button class="p-more" data-repmore="${p.id}:${i}" aria-label="その他">${I.dots}</button></div>
           ${r.t?`<p class="rep-body">${r.to&&S.users[r.to]?`<span class="mention">@${esc(S.users[r.to].handle)}</span> `:''}${esc(r.t)}</p>`:''}
-          ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true})}
+          ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true,inlineVideo:true})}
           <div class="rep-foot">
             <button class="act" data-repreply="${i}">${I.reply}<span class="num">返信</span></button>
             <button class="act${r.liked?' liked':''}" data-replike="${i}">
@@ -10011,7 +10024,8 @@ function mediaHTML(m, opts={}){
      feed<->viewer playback-position link; every other context keeps the
      plain "tap to open" indicator, now including the profile grid, which
      used to autoplay silently with no affordance at all. */
-  const feedInline=feedBox && !opts.noVideoAdornment;
+  /* 動画1 (plays in place) only in post detail (the post and its replies); everywhere else is 動画2 */
+  const feedInline=feedBox && !opts.noVideoAdornment && !!opts.inlineVideo;
   const feedVideoAttrs=feedInline ? ` data-feed-video` : '';
   const videoAdornment=feedInline
     ? `<button class="feed-video-play" data-feed-video-play type="button" aria-label="再生">${I.play}</button><button class="feed-video-mute" data-feed-video-mute type="button" aria-label="${FEED_VIDEO_MUTED?'動画のミュートを解除':'動画をミュート'}" aria-pressed="${FEED_VIDEO_MUTED?'true':'false'}">${feedVideoSoundIcon()}</button><button class="feed-video-expand" data-feed-video-expand type="button" aria-label="動画の詳細を見る">${I.expand}</button>`
