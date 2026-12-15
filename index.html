@@ -3744,6 +3744,36 @@ html[data-theme="night"] body,
   border-bottom:0 !important; box-shadow:none !important;
   -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
 }
+
+/* profile 画像・動画 grid (TikTok profile / Photos app style) */
+.mstrip.pgrid{margin:0 -12px; padding:0}
+.pgrid .mstrip-track{
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px;
+  overflow:visible; padding:0; touch-action:auto; will-change:auto;
+}
+.pgrid .mstrip-item{width:auto; height:auto; aspect-ratio:1 / 1; border-radius:0; overflow:hidden; background:var(--field)}
+.pgrid .mstrip-item .media,
+.pgrid .mstrip-item .media-off{
+  width:100% !important; height:100% !important; max-width:none !important;
+  aspect-ratio:auto !important; border-radius:0 !important; margin:0 !important;
+}
+.pgrid .mstrip-item .media img,
+.pgrid .mstrip-item .media video{width:100%; height:100%; object-fit:cover}
+.pgrid .media-off span{display:none}
+.pgrid .veil span{display:none}
+.pgrid .media-filter-restore{display:none}
+.pgrid .video-open-indicator{
+  left:auto; top:auto; right:7px; bottom:7px; transform:none;
+  width:18px; height:18px; border-radius:0;
+  background:none; box-shadow:none;
+  -webkit-backdrop-filter:none; backdrop-filter:none;
+  filter:drop-shadow(0 1px 3px rgba(0,0,0,.55));
+}
+.pgrid .video-open-indicator svg{width:15px; height:15px; overflow:visible}
+.pgrid .video-open-indicator svg path{stroke:currentColor; stroke-width:3; stroke-linejoin:round}
+
+/* viewer: gestures are taken on the whole stage, so the empty area must not scroll/zoom the page */
+.media-viewer-stage{touch-action:none}
 </style>
 </head>
 <body>
@@ -3768,7 +3798,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='11.0';
+const APP_VER='11.1';
 
 
 /* =========================================================
@@ -6766,7 +6796,8 @@ function renderMe(){
   const q=QUIET;
   const u=S.users.me;
   const mine=S.posts.filter(p=>p.u==='me');
-  const repCount=myReplies().length;
+  if(meTab!=='posts' && meTab!=='media') meTab='posts';
+  const mediaCount=profileMediaItems(mine).length;
   host.innerHTML=`
     <div class="banner" style="${bannerCSS(u)}"></div>
     <div class="prof under${q?' noanim':''}">
@@ -6778,7 +6809,7 @@ function renderMe(){
     </div>
     <div class="utabs" id="meTabs">
       <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${mine.length}</small></button>
-      <button class="utab${meTab==='replies'?' on':''}" data-ut="replies">返信 <small>${repCount}</small></button>
+      <button class="utab${meTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${mediaCount}</small></button>
       <div class="uind" id="meInd"></div>
     </div>
     <div style="padding:6px 12px 0" id="meList"></div>`;
@@ -6789,10 +6820,6 @@ function renderMe(){
     $$('#meTabs .utab').forEach(x=>x.classList.toggle('on',x===b));
     moveU($('#meTabs'),$('#meInd'));
     paintMeList(true);
-    if(meTab==='replies' && CLOUD.enabled){
-      cloudFetchProfileReplies('me').then(()=>{ if(meTab==='replies' && $('#meBody')) renderMe(); })
-        .catch(e=>cloudErr('profile replies',e));
-    }
   }));
   paintMeList();
   raf(()=>moveU($('#meTabs'),$('#meInd'),false));
@@ -6806,9 +6833,7 @@ function renderMe(){
       box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>「＋」から、いまの気持ちを置いてみましょう</p></div>`;
     }else{
-      const reps=myReplies();
-      box.innerHTML = reps.length ? reps.map(x=>replyCard(x,'me')).join('')
-        : `<div class="empty"><h3>公開中の返信はありません</h3><p>返信すると、ここにまとまります</p></div>`;
+      box.innerHTML = profileMediaGridHTML(mine,'画像や動画を付けて投稿すると、ここに並びます');
     }
     box.onclick=onPostClick;
   wireCarousels(document);
@@ -6824,6 +6849,23 @@ function moveU(tabs, ind, animate=true){
   ind.style.width=w+'px';
   ind.style.transform=`translate3d(${b.left-r.left+(b.width-w)/2}px,0,0)`;
   if(!animate) requestAnimationFrame(()=>ind.style.transition='');
+}
+/* Profile 画像・動画 tab: every photo/video of the person's posts as a tight grid
+   (TikTok profile / Photos app style). Built as one .mstrip so the viewer pages through all of it. */
+function profileMediaItems(posts){
+  const items=[];
+  (posts||[]).forEach(p=>{
+    if(p.arch && p.u!=='me') return;
+    mediaListOf(p).forEach(m=>{ if(m && (m.kind==='image'||m.kind==='video')) items.push({p,m}); });
+  });
+  return items;
+}
+function profileMediaGridHTML(posts,emptyText){
+  const items=profileMediaItems(posts);
+  if(!items.length) return `<div class="empty"><h3>画像・動画はまだありません</h3><p>${emptyText}</p></div>`;
+  return `<div class="mstrip pgrid"><div class="mstrip-track">${items.map(({p,m})=>
+    `<div class="mstrip-item" data-media-owner="${escAttr(p.u)}">${mediaHTML(m,{owner:p.u,postFiltered:!!p.filtered,stripped:true,loadPriority:'auto'})}</div>`
+  ).join('')}</div></div>`;
 }
 function miniPost(p){
   /* Profile posts use the exact same card markup as the home feed.
@@ -7046,7 +7088,7 @@ function pushProfile(uid){
       </div>
       <div class="utabs" id="pfTabs">
         <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:(u.posts||0)}</small></button>
-        <button class="utab${profTab==='replies'?' on':''}" data-ut="replies">返信 <small>${isBlocked?0:(u.replies||0)}</small></button>
+        <button class="utab${profTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${profileMediaItems(mine).length}</small></button>
         <div class="uind" id="pfInd"></div>
       </div>
       <div style="padding:6px 12px 40px" id="pfList"></div>`;
@@ -7095,7 +7137,6 @@ function pushProfile(uid){
       haptic(6); profTab=b.dataset.ut;
       $$('#pfTabs .utab',body).forEach(x=>x.classList.toggle('on',x===b));
       moveU($('#pfTabs',body),$('#pfInd',body)); paintList();
-      if(profTab==='replies') loadReplies();
     }));
     paintList();
     raf(()=>moveU($('#pfTabs',body),$('#pfInd',body),false));
@@ -7105,13 +7146,10 @@ function pushProfile(uid){
       box.style.transition='none';
       box.style.opacity='1';
       box.style.transform='none';
-      if(profTab==='replies'){
-        const reps=S.blocked.includes(uid)?[]:profileReplies(uid);
-        box.innerHTML = reps.length ? reps.map(x=>replyCard(x,uid)).join('')
-          : `<div class="empty"><h3>公開中の返信はありません</h3><p>${isMe?'返信すると、ここにまとまります':'公開されると、ここに並びます'}</p></div>`;
+      if(profTab==='media'){
+        box.innerHTML = profileMediaGridHTML(mine, isMe?'画像や動画を付けて投稿すると、ここに並びます':'公開されると、ここに並びます');
         box.onclick=onPostClick;
-  wireCarousels(document);
-    wireCarousels(document); return;
+        return;
       }
       box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>公開されると、ここに並びます</p></div>`;
@@ -10334,7 +10372,7 @@ function initIrohaImageViewerGestures(s,stage,card,wrap,onDismiss,galleryHooks=n
       s.classList.add('image-zooming');
       chrome(false);
     }
-    captureViewerPointer(wrap,e.pointerId);
+    captureViewerPointer(stage,e.pointerId);
   };
 
   const move=e=>{
@@ -10401,7 +10439,7 @@ function initIrohaImageViewerGestures(s,stage,card,wrap,onDismiss,galleryHooks=n
 
   const up=e=>{
     if(!pts.has(e.pointerId)) return;
-    pts.delete(e.pointerId); uncaptureViewerPointer(wrap,e.pointerId);
+    pts.delete(e.pointerId); uncaptureViewerPointer(stage,e.pointerId);
 
     if(mode==='pinch'){
       if(pts.size===1){
@@ -10475,11 +10513,13 @@ function initIrohaImageViewerGestures(s,stage,card,wrap,onDismiss,galleryHooks=n
     if(pts.size===0) mode=null;
   };
 
-  wrap.addEventListener('pointerdown',down);
-  wrap.addEventListener('pointermove',move,{passive:false});
-  wrap.addEventListener('pointerup',up);
-  wrap.addEventListener('pointercancel',e=>{
-    pts.delete(e.pointerId); uncaptureViewerPointer(wrap,e.pointerId);
+  /* Listen on the whole stage, not just the photo: swiping/dismissing works
+     from the empty black area around the image too. */
+  stage.addEventListener('pointerdown',down);
+  stage.addEventListener('pointermove',move,{passive:false});
+  stage.addEventListener('pointerup',up);
+  stage.addEventListener('pointercancel',e=>{
+    pts.delete(e.pointerId); uncaptureViewerPointer(stage,e.pointerId);
     if(!pts.size) reset(true);
   });
 
@@ -10533,6 +10573,8 @@ function mediaViewerImageGallery(originEl){
 /* Viewer title: the name of whoever posted / sent the media. */
 function mediaViewerOwnerName(node){
   if(!node || !node.closest) return '';
+  const tagged=node.closest('[data-media-owner]');
+  if(tagged) return S.users[tagged.dataset.mediaOwner]?.name||'';
   const row=node.closest('.msgrow');
   if(row){
     if(row.classList.contains('me')) return S.users.me?.name||'';
@@ -10872,13 +10914,13 @@ function openMediaViewer(src,kind,originEl=null,opts={}){
   };
 
   /* Pull the floating media card down to dismiss it. Controls keep their own gestures. */
-  card.addEventListener('touchstart',e=>{
+  stage.addEventListener('touchstart',e=>{
     if(kind==='image') return;
     if(e.touches.length!==1||e.target.closest('button,input,[data-video-controls]')||(imageGestures&&imageGestures.zoomed())) return;
     const t=e.touches[0];
     dragStartX=t.clientX; dragStartY=t.clientY; dragY=0; dragAxis='';
   },{passive:true});
-  card.addEventListener('touchmove',e=>{
+  stage.addEventListener('touchmove',e=>{
     if(kind==='image') return;
     if(closing||e.touches.length!==1||(!dragStartX&&!dragStartY)||(imageGestures&&imageGestures.active())) return;
     const t=e.touches[0], dx=t.clientX-dragStartX, dy=t.clientY-dragStartY;
@@ -10929,8 +10971,8 @@ function openMediaViewer(src,kind,originEl=null,opts={}){
     setTimeout(()=>{ if(card.isConnected){card.style.transition='';} },380);
     dragStartX=dragStartY=dragY=0; dragAxis='';
   };
-  card.addEventListener('touchend',endDrag,{passive:true});
-  card.addEventListener('touchcancel',endDrag,{passive:true});
+  stage.addEventListener('touchend',endDrag,{passive:true});
+  stage.addEventListener('touchcancel',endDrag,{passive:true});
 
   if(kind==='video') initIrohaVideoViewer(s,videoLink);
   else if(imageZoom){
