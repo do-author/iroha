@@ -3809,17 +3809,10 @@ html[data-theme="night"] body,
 }
 .video-open-indicator svg{width:82% !important; height:82% !important}
 
-/* DM single video (not a grid tile): play mark about twice as large */
-.msgrow .bub > .media .video-open-indicator{
-  width:clamp(36px,24%,64px) !important;
-  right:clamp(10px,5%,18px) !important; bottom:clamp(10px,5%,18px) !important;
-}
-
-/* DM: a single (non-grid) video gets a mark about twice as large */
-.msgrow .bub > .media .video-open-indicator{width:clamp(36px,24%,72px) !important}
-
-/* a single DM video (not in a grid): play mark about twice as large */
-.msgrow .bub > .media .video-open-indicator{width:clamp(36px,24%,72px) !important}
+/* play mark grows with the longer side of the video (portrait videos get a bigger mark) */
+.video-open-indicator{width:clamp(18px,calc(12% * var(--mh,1)),46px) !important}
+/* grid tiles are square crops, so orientation does not matter there */
+.mstrip-dmgrid .video-open-indicator,.pgrid .video-open-indicator{--mh:1 !important}
 </style>
 </head>
 <body>
@@ -9829,6 +9822,16 @@ function markStripScrolling(track){
   strip.dataset.scrolledUntil=String(Date.now()+320);
 }
 
+/* Portrait videos are shown much taller than wide; the play mark is sized from the
+   width, so it looked tiny on them. --mh = height/width (never below 1) lets the CSS
+   size the mark from the longer side instead. */
+function videoTallness(m,opts={}){
+  if(!m || m.kind!=='video') return '';
+  const g=(opts.dmStable && typeof dmMediaGeometry==='function' && dmMediaGeometry(m)) || feedMediaGeometry(m);
+  const w=Number(g&&g.w)||0, h=Number(g&&g.h)||0;
+  if(!(w>0&&h>0) || h<=w) return '';
+  return ` style="--mh:${Math.min(2.4,h/w).toFixed(3)}"`;
+}
 function mediaGroupHTML(list, opts={}){
   const items=(list||[]).filter(Boolean);
   if(!items.length) return '';
@@ -10062,7 +10065,7 @@ function mediaHTML(m, opts={}){
   const feedVideoAttrs=feedInline ? ` data-feed-video` : '';
   const videoAdornment=feedInline
     ? `<button class="feed-video-play" data-feed-video-play type="button" aria-label="再生">${I.play}</button><button class="feed-video-mute" data-feed-video-mute type="button" aria-label="${FEED_VIDEO_MUTED?'動画のミュートを解除':'動画をミュート'}" aria-pressed="${FEED_VIDEO_MUTED?'true':'false'}">${feedVideoSoundIcon()}</button><button class="feed-video-expand" data-feed-video-expand type="button" aria-label="動画の詳細を見る">${I.expand}</button>`
-    : `<span class="video-open-indicator" aria-hidden="true">${I.play}</span>`;
+    : `<span class="video-open-indicator" aria-hidden="true"${videoTallness(m,opts)}>${I.play}</span>`;
 
   const inner = m.kind==='video'
     ? `<video class="iroha-inline-video" src="${escAttr(m.src)}"${mediaStyle}${posterAttr}${crossAttr}${dmPosterData}${feedVideoAttrs} playsinline preload="${videoPreload}"></video>${videoAdornment}`
