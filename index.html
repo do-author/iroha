@@ -3864,6 +3864,9 @@ html[data-theme="night"] body,
 .follow-counts button:active{opacity:.6}
 
 .tag-aud{background:var(--field); color:var(--ink-2); margin-right:6px}
+
+/* home filter: a thin divider between "whose" chips and the media chips */
+.chip-sep{flex:0 0 auto; align-self:center; width:1px; height:18px; margin:0 4px; background:var(--line)}
 </style>
 </head>
 <body>
@@ -3888,7 +3891,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.8';
+const APP_VER='12.9';
 
 
 /* =========================================================
@@ -4063,11 +4066,12 @@ function rawPostVisibleForCurrentHome(p){
   const uid=localKey(p.author_id);
   if(S.blocked.includes(uid) || S.muted.includes(uid)) return false;
   if(p.archived && uid!=='me') return false;
-  if(S.filter==='fav') return !!S.users[uid]?.fav;
-  if(S.filter==='new') return !p.archived;
-  if(S.filter==='following') return !p.archived && !!S.users[uid]?.following;
-  if(S.filter==='image'||S.filter==='audio') return mediaCatOf(p.media?[p.media.kind]:[])===S.filter;
-  return (p.tag||'hitorigoto')===S.filter;
+  const who = S.filter==='fav' ? !!S.users[uid]?.fav
+            : S.filter==='following' ? (!p.archived && !!S.users[uid]?.following)
+            : !p.archived;
+  if(!who) return false;
+  if(S.mediaFilter==='image'||S.mediaFilter==='audio') return mediaCatOf(p.media?[p.media.kind]:[])===S.mediaFilter;
+  return true;
 }
 
 async function waitForPriorityHomeMedia(){
@@ -5699,6 +5703,7 @@ const S = {
   theme:'night',
   tab:'home',
   filter:'new',
+  mediaFilter:'',
   media:'safety',
   quiet:false,
   quietUntil:0,
@@ -5755,7 +5760,9 @@ function loadPrefs(){
     else if(p.theme==='dark') S.theme='dark';
     else S.theme='night';
     if(p.filter==='osusume') S.filter='new';
-    else if(['new','fav','following','image','audio'].includes(p.filter)) S.filter=p.filter;
+    else if(p.filter==='image'||p.filter==='audio'){ S.filter='new'; S.mediaFilter=p.filter; }   /* old single-level value */
+    else if(['new','fav','following'].includes(p.filter)) S.filter=p.filter;
+    if(['image','audio',''].includes(p.mediaFilter)) S.mediaFilter=p.mediaFilter;
     if(['safety','raw','hide'].includes(p.media)) S.media=p.media;
     const savedQuietUntil=Number(p.quietUntil)||0;
     S.quietUntil=savedQuietUntil>Date.now()?savedQuietUntil:0;
@@ -5782,7 +5789,7 @@ function loadPrefs(){
 function savePrefs(){
   try{
     localStorage.setItem(PREF_KEY,JSON.stringify({
-      theme:S.theme, themeChoiceV2:S.theme, filter:S.filter, media:S.media,
+      theme:S.theme, themeChoiceV2:S.theme, filter:S.filter, mediaFilter:S.mediaFilter||'', media:S.media,
       quiet:S.quiet, quietUntil:S.quietUntil, notifyWanted:S.notifyWanted,
       notifyDM:S.notifyDM, notifyActivity:S.notifyActivity, who:S.who,
       dmDefaultAllMigrated:true,
@@ -6464,10 +6471,14 @@ function refreshPane(id){
 /* =========================================================
    HOME FEED
    ========================================================= */
+/* Home filter, two levels: pick WHOSE posts (one of three), then optionally
+   narrow to WHAT is attached (tap again to clear). */
 const FILTERS=[
   {id:'fav',      label:'お気に入り'},
   {id:'new',      label:'新着'},
-  {id:'following',label:'フォロー中'},
+  {id:'following',label:'フォロー中'}
+];
+const MEDIA_FILTERS=[
   {id:'image',    label:'画像・動画'},
   {id:'audio',    label:'音声'}
 ];
@@ -6484,6 +6495,8 @@ function paneHome(p){
       <button class="composer" id="openCompose"><span>いま、何を話したい？</span>${I.pencil}</button>
       <div class="chiprow" id="chips">
         ${FILTERS.map(f=>`<button class="chip${f.id===S.filter?' on':''}" data-f="${f.id}">${f.label}</button>`).join('')}
+        <span class="chip-sep" aria-hidden="true"></span>
+        ${MEDIA_FILTERS.map(f=>`<button class="chip chip-sub${f.id===S.mediaFilter?' on':''}" data-mf="${f.id}" aria-pressed="${f.id===S.mediaFilter}">${f.label}</button>`).join('')}
       </div>
     </header>
     <div class="scroll" id="feedScroll"><div id="feed"></div></div>`;
@@ -6491,16 +6504,29 @@ function paneHome(p){
   $('#toSearch',p).onclick   = ()=>pushSearch();
   $('#toSettings',p).onclick = ()=>pushSettings();
   $('#openCompose',p).onclick= ()=>openCompose();
-  $$('.chip',p).forEach(c=>c.addEventListener('click',()=>{
+  $$('.chip[data-mf]',p).forEach(c=>c.addEventListener('click',()=>{
+    haptic(6);
+    S.mediaFilter = S.mediaFilter===c.dataset.mf ? '' : c.dataset.mf;   /* tap again to clear */
+    savePrefs();
+    $$('.chip[data-mf]',p).forEach(x=>{
+      const on=x.dataset.mf===S.mediaFilter;
+      x.classList.toggle('on',on); x.setAttribute('aria-pressed',on?'true':'false');
+    });
+    quiet(()=>renderFeed(false));
+    if(typeof navMorph!=='undefined') navMorph.refresh();
+  }));
+  $$('.chip[data-f]',p).forEach(c=>c.addEventListener('click',()=>{
     if(S.filter===c.dataset.f) return;
     haptic(6);
-    $$('.chip',p).forEach(x=>x.classList.remove('on'));
+    $$('.chip[data-f]',p).forEach(x=>x.classList.remove('on'));
     c.classList.add('on');
     S.filter=c.dataset.f; savePrefs();
     c.scrollIntoView({behavior:'smooth', inline:'center', block:'nearest'});
     /* swap the list in place: no card entrance fade on a filter switch */
     quiet(()=>renderFeed(false));
     if(typeof navMorph!=='undefined') navMorph.refresh();
+    /* then ask the server for this tab and fill in / drop what differs */
+    if(CLOUD.enabled) cloudSyncFilter(S.filter).catch(e=>cloudErr('filter sync',e));
   }));
   wireScroll($('#feedScroll',p), $('#homeBar',p));
   attachPTR($('#feedScroll',p), p, refreshFeed);
@@ -6516,11 +6542,11 @@ function visiblePosts(){
     !(p.arch && p.u!=='me') &&       /* archived posts stay visible only to me */
     canSeePostAudience(p)
   );
-  if(S.filter==='fav') return list.filter(p=>S.users[p.u]&&S.users[p.u].fav);
-  if(S.filter==='new') return list.filter(p=>!p.arch);
-  if(S.filter==='following') return list.filter(p=>!p.arch && ((S.users[p.u]&&S.users[p.u].following) || (p.u==='me' && !!p.audience)));
-  if(S.filter==='image'||S.filter==='audio') return list.filter(p=>mediaCatOf(mediaListOf(p).map(m=>m.kind))===S.filter);
-  return list.filter(p=>p.tag===S.filter);
+  if(S.filter==='fav') list=list.filter(p=>S.users[p.u]&&S.users[p.u].fav);
+  else if(S.filter==='following') list=list.filter(p=>!p.arch && ((S.users[p.u]&&S.users[p.u].following) || (p.u==='me' && !!p.audience)));
+  else list=list.filter(p=>!p.arch);   /* 新着 */
+  if(S.mediaFilter==='image'||S.mediaFilter==='audio') list=list.filter(p=>mediaCatOf(mediaListOf(p).map(m=>m.kind))===S.mediaFilter);
+  return list;
 }
 
 function audienceTagHTML(p){
@@ -6597,7 +6623,7 @@ function renderFeed(animate){
       ? feedLoadingHTML()
       : list.length
         ? list.map((p,i)=>postCard(p,{mediaPriority:i<6?'high':'low',feedStable:true})).join('')
-        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':S.filter==='image'?'画像・動画の投稿はまだありません':S.filter==='audio'?'音声の投稿はまだありません':S.filter==='following'?'フォロー中の人の投稿はまだありません':'まだ投稿がありません'}</h3>
+        : `<div class="empty"><h3>${(S.filter==='fav'?'お気に入りの人の':S.filter==='following'?'フォロー中の人の':'')+(S.mediaFilter==='image'?'画像・動画の':S.mediaFilter==='audio'?'音声の':'')+'投稿はまだありません'}</h3>
            <p>${S.filter==='fav'?'プロフィールからお気に入りに登録すると、ここに投稿がまとまります':'最初のひとことを置いてみませんか'}</p></div>`;
     wirePostActions(feed);
     wireFeedMediaStability(feed);
@@ -12463,6 +12489,51 @@ async function cloudRefreshVisibleCounts(){
     }
   });
 }
+/* お気に入り / 新着 / フォロー中: the list comes from the server, not from whatever
+   happened to be in the first 250 posts loaded at start-up.
+   Shown instantly from what we have, then corrected: missing posts are inserted
+   in time order, posts the server no longer gives (deleted, hidden) are removed. */
+const FILTER_SYNC_LIMIT=60;
+async function cloudSyncFilter(f){
+  if(!['fav','new','following'].includes(f)) return;
+  const sb=CLOUD.client;
+  let authors=null;
+  if(f==='fav'||f==='following'){
+    authors=Object.values(S.users).filter(u=>u.id!=='me' && !S.blocked.includes(u.id) && (f==='fav'?u.fav:u.following))
+      .map(u=>u.id);
+    if(!authors.length) return;
+  }
+  let rows=[];
+  if(authors){
+    const keys=authors.map(id=>cloudKey(id)).filter(Boolean);
+    for(let i=0;i<keys.length;i+=80){
+      rows.push(...await cloudRows(sb.from('posts').select('*').in('author_id',keys.slice(i,i+80))
+        .order('created_at',{ascending:false}).limit(FILTER_SYNC_LIMIT)));
+    }
+    rows.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+    rows=rows.slice(0,FILTER_SYNC_LIMIT);
+  }else{
+    rows=await cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(FILTER_SYNC_LIMIT));
+  }
+  /* drop: in this tab's scope and time window, but not given by the server */
+  const got=new Set(rows.map(r=>r.id));
+  const oldestTs=rows.length>=FILTER_SYNC_LIMIT ? new Date(rows[rows.length-1].created_at).getTime() : 0;
+  const scope=authors?new Set(authors):null;
+  const gone=S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed && p.u!=='me' &&
+    (!scope || scope.has(p.u)) && (p.ts||0)>=oldestTs && !got.has(p.id)).map(p=>p.id);
+  if(gone.length){
+    const g=new Set(gone);
+    S.posts=S.posts.filter(p=>!g.has(p.id));
+    gone.forEach(id=>document.querySelectorAll(`#feed [data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
+  }
+  /* add: what the server has and we do not */
+  const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
+  const added=await cloudAddPostRows(rows.filter(r=>!known.has(r.id)));
+  if(S.filter===f){
+    prependFeedPosts(added);
+    if($('#feed') && !$('#feed [data-post]')) quiet(()=>renderFeed(false));
+  }
+}
 /* put new cards into the feed at their place in time, without touching the ones already there */
 function prependFeedPosts(added){
   const feed=$('#feed'); if(!feed) return;
@@ -12489,6 +12560,7 @@ async function refreshFeed(){
     try{
       const added=[...await cloudFetchNewerPosts(), ...await cloudFetchRestrictedFromFollowing()];
       prependFeedPosts(added);
+      await cloudSyncFilter(S.filter);
       await cloudRefreshVisibleCounts();
     }catch(e){ cloudErr('refresh feed',e); }
   }else{
