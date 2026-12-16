@@ -3858,7 +3858,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.11';
+const APP_VER='14.12';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -3907,10 +3907,7 @@ const CLOUD={
      replyText: bodies of replies the 通知 tab shows but S.posts does not hold. */
   goneReplies:new Set(), goneLikes:new Set(), replyText:new Map(),
   notesRefreshing:0,
-  dmWarmCacheTimer:null,
-  /* Opening a DM writes last_read_at. That write comes back through Realtime;
-     do not turn our own read receipt into a full app reload. */
-  suppressChatStateUntil:new Map()
+  dmWarmCacheTimer:null
 };
 function cloudConfigured(){
   return /^https:\/\/.+\.supabase\.co\/?$/.test(SUPABASE_URL)
@@ -5249,11 +5246,14 @@ async function cloudRefreshNotes(){
    REALTIME (v14.11)
    Each device listens only to what concerns it, and applies the row it
    receives instead of reloading everything:
-   - notifications / direct_chat_state: filtered to me, applied in place
+   - notifications: filtered to me, applied in place
+   - direct_chat_state: not listened to since v14.12 (same DELETE leak as below);
+     the 30 s check picks up read / pin / hide changes from other devices
    - messages: filtered to my chats (cloudSyncDmChannel), applied in place
    - profiles (UPDATE): applied in place when the person is shown here
-   - direct_chats / favorites / user_blocks / user_mutes: filtered to me; these
-     are rare relationship changes, so they still run one full reload
+   - direct_chats: filtered to me; a new or deleted chat runs one full reload
+   - favorites / user_blocks / user_mutes: not listened to since v14.12 (their
+     DELETE events would leak who undid what); the 30 s check picks them up
    - replies: one channel per open post-detail screen (cloudWatchPostReplies);
      a deleted reply this device holds is dropped from every screen at once
      (cloudMarkReplyGone)
@@ -5359,25 +5359,6 @@ function cloudRtMessageDeleted(payload){
   chatSig=null;
   cloudRefreshUI(false);
 }
-function cloudRtChatState(payload){
-  const row=cloudRtNew(payload); if(!row || row.user_id!==CLOUD.userId) return;
-  const cid=String(row.chat_id||'');
-  /* our own read receipt coming back: already applied */
-  const until=Number(CLOUD.suppressChatStateUntil.get(cid)||0);
-  if(cid && Date.now()<until){
-    CLOUD.suppressChatStateUntil.delete(cid);
-    return;
-  }
-  const c=S.chats.find(x=>String(x.id)===cid); if(!c) return;
-  c.pin=!!row.pinned;
-  c.hidden=!!row.hidden;
-  if(row.last_read_at){
-    const seen=new Date(row.last_read_at).getTime();
-    c.unread=(c.msgs||[]).filter(m=>!m.me&&!m.sys&&m.ts>seen).length;
-  }
-  chatSig=null;
-  cloudRefreshUI(false);
-}
 function cloudRtChat(payload){
   const row=cloudRtNew(payload);
   if(row){
@@ -5451,27 +5432,27 @@ function cloudStartRealtime(){
       p=>{ cloudRtLog(table,p?.eventType||event,p); fn(p); });
   };
   const held=fn=>payload=>cloudRtApply(()=>fn(payload));
-  const reloadIfMine=cols=>payload=>{
-    const row=cloudRtNew(payload)||cloudRtOld(payload);
-    if(row && cols.some(c=>row[c]===me)) cloudScheduleReload();
-  };
 
   on('notifications','INSERT',`recipient_id=eq.${me}`,held(cloudRtNotification));
   on('notifications','UPDATE',`recipient_id=eq.${me}`,held(cloudRtNotification));
   on('notifications','DELETE',null,held(cloudRtNotification));
 
-  on('direct_chat_state','INSERT',`user_id=eq.${me}`,held(cloudRtChatState));
-  on('direct_chat_state','UPDATE',`user_id=eq.${me}`,held(cloudRtChatState));
+  /* v14.12: direct_chat_state is not listened to either. Its primary key is
+     (chat_id, user_id), so its DELETE events would tell anyone whose chat state
+     went away. Read / pin / hide changes made on another device arrive with the
+     30 s check instead. */
 
   on('direct_chats','INSERT',`user_a=eq.${me}`,cloudRtChat);
   on('direct_chats','INSERT',`user_b=eq.${me}`,cloudRtChat);
   on('direct_chats','DELETE',null,cloudRtChat);
   on('messages','DELETE',null,held(cloudRtMessageDeleted));
 
-  on('favorites','INSERT',`owner_id=eq.${me}`,reloadIfMine(['owner_id','target_id']));
-  on('favorites','INSERT',`target_id=eq.${me}`,reloadIfMine(['owner_id','target_id']));
-  on('user_blocks','INSERT',`blocker_id=eq.${me}`,reloadIfMine(['blocker_id']));
-  on('user_mutes','INSERT',`owner_id=eq.${me}`,reloadIfMine(['owner_id']));
+  /* v14.12: favorites / user_blocks / user_mutes are not listened to. Their primary
+     keys are (owner, target) pairs and DELETE events skip RLS, so while they are in
+     the publication anyone can see who un-favorited / unblocked / unmuted whom.
+     They are being removed from supabase_realtime; changes made on another device
+     arrive with the 30 s check. Subscribing to a table outside the publication
+     would make the server refuse this whole channel. */
 
   on('profiles','UPDATE',null,held(cloudRtProfile));
   on('replies','DELETE',null,cloudRtReplyDeleted);
@@ -5877,9 +5858,6 @@ async function cloudUnsendMessage(m){
 }
 async function cloudMarkChatRead(cid){
   if(!CLOUD.enabled) return;
-  /* The UI already knows this chat is read. Ignore the immediate Realtime echo
-     so simply opening a thread never triggers cloudReloadAll(). */
-  CLOUD.suppressChatStateUntil.set(String(cid),Date.now()+1800);
   const r=await CLOUD.client.from('direct_chat_state').upsert(
     {chat_id:cid,user_id:CLOUD.userId,last_read_at:new Date().toISOString(),hidden:false},
     {onConflict:'chat_id,user_id'}
@@ -7889,7 +7867,7 @@ function pushProfile(uid){
         S.posts.filter(p=>p.u===uid).map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])]);
     };
     const before=profileSig();
-    cloudRefreshProfile(uid,{intoHome:false}).then(()=>{
+    cloudRefreshProfile(uid).then(()=>{
       if(!s.isConnected || profileSig()===before) return;
       u=S.users[uid]||u;
       paint();
@@ -7898,7 +7876,7 @@ function pushProfile(uid){
   /* pull to refresh: ask the server about this person right now */
   attachPTR(body,s,async()=>{
     if(CLOUD.enabled && !isMe && cloudUserKeyIsReal(uid)){
-      try{ await cloudRefreshProfile(uid,{intoHome:false}); }catch(e){ cloudErr('refresh profile',e); }
+      try{ await cloudRefreshProfile(uid); }catch(e){ cloudErr('refresh profile',e); }
     }
     if(!s.isConnected) return;
     u=S.users[uid]||u;
@@ -7907,9 +7885,8 @@ function pushProfile(uid){
 }
 /* One person's profile, straight from the server: profile row, follow relations,
    and their posts (deleted / no-longer-visible ones are dropped, new ones added,
-   like / reply numbers refreshed). intoHome:false (opening the profile and its
-   pull-to-refresh, since v14.10) keeps the posts it adds out of the Home feed. */
-async function cloudRefreshProfile(uid,{intoHome=true}={}){
+   like / reply numbers refreshed). The posts it adds never go into the Home feed. */
+async function cloudRefreshProfile(uid){
   const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
   if(!cid) return;
   const [profRows,followRows,postRows]=await Promise.all([
@@ -7949,10 +7926,9 @@ async function cloudRefreshProfile(uid,{intoHome=true}={}){
   postRows.forEach(r=>{ const p=S.posts.find(x=>x.id===r.id); if(p){ p.arch=!!r.archived; p.t=r.body||''; p.audience=['followers','friends'].includes(r.audience)?r.audience:''; } });
   const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
   const added=await cloudAddPostRows(postRows.filter(r=>!known.has(r.id)));
-  if(intoHome) prependFeedPosts(added);
-  /* v14.10: opening a profile must not put this person's older posts into Home.
+  /* v14.10: a profile must not put this person's older posts into Home.
      They stay in S.posts for the profile list only; visiblePosts() skips profileOnly. */
-  else added.forEach(p=>{ p.profileOnly=true; });
+  added.forEach(p=>{ p.profileOnly=true; });
   /* numbers */
   const ids=postRows.map(r=>r.id);
   if(ids.length){
@@ -13154,7 +13130,8 @@ async function refreshFeed(){
 }
 async function refreshNotes(){
   if(CLOUD.enabled){
-    await cloudReloadAll(false,false);
+    /* v14.11: notifications only (cloudRefreshNotes), not the whole app */
+    await cloudRefreshNotes();
     /* what I already looked at stops being 新着; only what arrived since is marked new (and then read) */
     if(S.tab==='bell'){ openNoteSegment(noteSeg); renderNotes(); }
   }else{
