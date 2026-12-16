@@ -3900,7 +3900,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.15';
+const APP_VER='14.16';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -13300,7 +13300,7 @@ async function cloudAddPostRows(rows){
    visible to me — archived, audience changed, blocked), then write only the
    like / reply numbers that changed. */
 async function cloudRefreshVisibleCounts(){
-  const sb=CLOUD.client, me=CLOUD.userId;
+  const sb=CLOUD.client;
   const ids=[...new Set(S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed).map(p=>p.id))];
   if(!ids.length) return;
   /* ask in chunks so the request URL never gets too long */
@@ -13316,29 +13316,18 @@ async function cloudRefreshVisibleCounts(){
     const r=still.get(id);
     return !r || (r.archived && localKey(r.author_id)!=='me');
   });
-  if(gone.length){
-    const g=new Set(gone);
-    S.posts=S.posts.filter(p=>!g.has(p.id));
-    gone.forEach(id=>document.querySelectorAll(`#feed [data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
-    if($('#feed') && !$('#feed [data-post]')) quiet(()=>renderFeed(false));   /* show the empty state */
-  }
-  const lc=new Map(), mine=new Set(), rc=new Map();
-  likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
+  /* v14.16: the same helpers as the light check (cloudPollDiff), so pull-to-refresh
+     and the periodic check drop posts and set numbers in exactly the same way */
+  cloudDropPosts(gone);
+  const likesBy=new Map(), rc=new Map();
+  likes.forEach(x=>{ if(!likesBy.has(x.post_id)) likesBy.set(x.post_id,[]); likesBy.get(x.post_id).push(x); });
   reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
-  ids.filter(id=>still.has(id)).forEach(id=>{
+  ids.filter(id=>still.has(id) && !gone.includes(id)).forEach(id=>{
     const p=S.posts.find(x=>x.id===id); if(!p) return;
-    const L=lc.get(id)||0, R=rc.get(id)||0, liked=mine.has(id);
-    if(p.likes!==L || !!p.liked!==liked){
-      p.likes=L; p.liked=liked;
-      document.querySelectorAll(`#feed [data-like="${CSS.escape(id)}"]`).forEach(b=>{
-        b.classList.toggle('liked',liked);
-        const n=b.querySelector('.num'); if(n) n.textContent=L;
-      });
-    }
-    if(p.replies!==R){
-      p.replies=R;
-      document.querySelectorAll(`#feed [data-reply="${CSS.escape(id)}"] .num`).forEach(n=>{ n.textContent=R; });
-    }
+    let changed=cloudApplyPostLikes(p,likesBy.get(id)||[]);
+    const R=rc.get(id)||0;
+    if(p.replies!==R){ p.replies=R; changed=true; }
+    if(changed) syncCard(p);
   });
 }
 /* お気に入り / 新着 / フォロー中: the list comes from the server, not from whatever
