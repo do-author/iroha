@@ -3997,6 +3997,9 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
 
 /* 白黒化: the request sheet's speech-bubble icon follows the mono palette */
 html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent); color:var(--accent-ink)}
+
+/* The chip row owns sideways drags; they must never turn into a pull-to-refresh or a page bounce */
+.chiprow{overscroll-behavior-x:contain; touch-action:pan-x pan-y}
 </style>
 </head>
 <body>
@@ -4021,7 +4024,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.5';
+const APP_VER='14.6';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -12490,7 +12493,7 @@ function attachPTR(scroller, root, onRefresh){
     if(busy || scroller.scrollTop>0 || e.touches.length>1) return;
     const t=e.touches[0];
     sx=t.clientX; sy=t.clientY; axis=''; pulling=true; dist=0;
-    startedOnStrip=!!e.target.closest('.mstrip');
+    startedOnStrip=!!e.target.closest('.mstrip,.chiprow');   /* sideways-scrolling rows: wait for the axis decision */
     scroller.style.transition='none';
   },{passive:true});
 
