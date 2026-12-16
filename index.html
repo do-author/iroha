@@ -3888,7 +3888,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.4';
+const APP_VER='12.5';
 
 
 /* =========================================================
@@ -5063,10 +5063,21 @@ const MEDIA_VIDEO_MAX=1;
 
 /* The one place attachments are accepted, so the composer, the reply sheet and
    the DM bar cannot drift apart on what they allow. Mutates and returns list. */
+/* Supabase storage rejects files over 50MB (the free plan's hard per-file limit).
+   Refuse them at selection with a clear message instead of failing mid-upload. */
+const MEDIA_FILE_MAX_BYTES=50*1024*1024;
 function pushAttachments(list,v){
-  let droppedVideo=false;
+  let droppedVideo=false, droppedBig=false;
   for(const it of (Array.isArray(v)?v:[v])){
     if(!it || list.length>=MEDIA_MAX) break;
+    const size=Number(it._file && it._file.size)||0;
+    if(size>MEDIA_FILE_MAX_BYTES){
+      droppedBig=true;
+      if(typeof it.src==='string' && it.src.startsWith('blob:')){
+        try{URL.revokeObjectURL(it.src);}catch(_){}
+      }
+      continue;
+    }
     if(it.kind==='video' && list.filter(a=>a&&a.kind==='video').length>=MEDIA_VIDEO_MAX){
       droppedVideo=true;
       /* Never stored, so its object URL would otherwise leak until reload. */
@@ -5077,7 +5088,8 @@ function pushAttachments(list,v){
     }
     list.push(it);
   }
-  if(droppedVideo) toast('動画は1つまでです');
+  if(droppedBig) toast('50MBを超えるファイルは送れません');
+  else if(droppedVideo) toast('動画は1つまでです');
   return list;
 }
 
