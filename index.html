@@ -3858,7 +3858,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.9';
+const APP_VER='14.10';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -7526,7 +7526,7 @@ function pushProfile(uid){
         S.posts.filter(p=>p.u===uid).map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])]);
     };
     const before=profileSig();
-    cloudRefreshProfile(uid).then(()=>{
+    cloudRefreshProfile(uid,{intoHome:false}).then(()=>{
       if(!s.isConnected || profileSig()===before) return;
       u=S.users[uid]||u;
       paint();
@@ -7544,8 +7544,9 @@ function pushProfile(uid){
 }
 /* One person's profile, straight from the server: profile row, follow relations,
    and their posts (deleted / no-longer-visible ones are dropped, new ones added,
-   like / reply numbers refreshed). */
-async function cloudRefreshProfile(uid){
+   like / reply numbers refreshed). intoHome:false (opening the profile) keeps the
+   posts it adds out of the Home feed; pull-to-refresh still puts them in, as before. */
+async function cloudRefreshProfile(uid,{intoHome=true}={}){
   const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
   if(!cid) return;
   const [profRows,followRows,postRows]=await Promise.all([
@@ -7585,7 +7586,10 @@ async function cloudRefreshProfile(uid){
   postRows.forEach(r=>{ const p=S.posts.find(x=>x.id===r.id); if(p){ p.arch=!!r.archived; p.t=r.body||''; p.audience=['followers','friends'].includes(r.audience)?r.audience:''; } });
   const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
   const added=await cloudAddPostRows(postRows.filter(r=>!known.has(r.id)));
-  prependFeedPosts(added);
+  if(intoHome) prependFeedPosts(added);
+  /* v14.10: opening a profile must not put this person's older posts into Home.
+     They stay in S.posts for the profile list only; visiblePosts() skips profileOnly. */
+  else added.forEach(p=>{ p.profileOnly=true; });
   /* numbers */
   const ids=postRows.map(r=>r.id);
   if(ids.length){
