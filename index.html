@@ -3979,6 +3979,10 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
 .dm-compose-shell.multi .dm-media-btn{grid-area:m}
 .dm-compose-shell.multi .dm-mic-btn{grid-area:a}
 .dm-compose-shell.multi .sendbtn{grid-area:s}
+
+/* Home: composer + chips live at the top of the feed scroller, so they move
+   exactly with the page and slide under the fixed title bar. */
+#feedScroll > .hb-sub{margin:-24px -12px 0; padding:0 18px 24px}
 </style>
 </head>
 <body>
@@ -4003,7 +4007,7 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.2';
+const APP_VER='14.3';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -6615,14 +6619,17 @@ function paneHome(p){
         <button class="iconbtn" id="toSearch" aria-label="検索">${I.search}</button>
         <button class="iconbtn" id="toSettings" aria-label="設定">${I.gear}</button>
       </div>
+    </header>
+    <div class="scroll" id="feedScroll">
+      <div class="hb-sub">
       <button class="composer" id="openCompose"><span>いま、何を話したい？</span>${I.pencil}</button>
       <div class="chiprow" id="chips">
         ${FILTERS.map(f=>`<button class="chip${f.id===S.filter?' on':''}" data-f="${f.id}">${f.label}</button>`).join('')}
         <span class="chip-sep" aria-hidden="true"></span>
         ${MEDIA_FILTERS.map(f=>`<button class="chip chip-sub${f.id===S.mediaFilter?' on':''}" data-mf="${f.id}" aria-pressed="${f.id===S.mediaFilter}">${f.label}</button>`).join('')}
       </div>
-    </header>
-    <div class="scroll" id="feedScroll"><div id="feed"></div></div>`;
+      </div>
+      <div id="feed"></div></div>`;
 
   $('#toSearch',p).onclick   = ()=>pushSearch();
   $('#toSettings',p).onclick = ()=>pushSettings();
