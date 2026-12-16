@@ -3859,6 +3859,9 @@ html[data-theme="night"] body,
 .prof-actions .obtn{padding:10px 15px; font-size:13.5px}
 .obtn.follow-btn{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
 .obtn.follow-btn.on{background:transparent; border-color:var(--line); color:var(--ink)}
+
+.follow-counts button{display:inline-flex; align-items:baseline; gap:0; padding:4px 2px; color:var(--ink-3); font:inherit}
+.follow-counts button:active{opacity:.6}
 </style>
 </head>
 <body>
@@ -3883,7 +3886,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.0';
+const APP_VER='12.2';
 
 
 /* =========================================================
@@ -6949,8 +6952,61 @@ function moveU(tabs, ind, animate=true){
    (TikTok profile / Photos app style). Built as one .mstrip so the viewer pages through all of it. */
 /* ---------- follow (public relationship, separate from the private お気に入り) ---------- */
 function followCountsHTML(u){
-  return `<p class="follow-counts"><span><b>${u.followingCount||0}</b>フォロー</span><span><b>${u.followers||0}</b>フォロワー</span></p>`;
+  const uid=escAttr(u.id);
+  /* お気に入り is private, so only my own profile shows (and lists) it */
+  const favCount=u.id==='me' ? Object.values(S.users).filter(x=>x.id!=='me'&&x.fav&&!S.blocked.includes(x.id)).length : 0;
+  return `<p class="follow-counts">
+    <button type="button" data-fl="friends" data-fl-uid="${uid}"><b>${followListUids(u.id,'friends').length}</b>友達</button>
+    <button type="button" data-fl="following" data-fl-uid="${uid}"><b>${followListUids(u.id,'following').length}</b>フォロー</button>
+    <button type="button" data-fl="followers" data-fl-uid="${uid}"><b>${followListUids(u.id,'followers').length}</b>フォロワー</button>
+    ${u.id==='me'?`<button type="button" data-fl="fav" data-fl-uid="me"><b>${favCount}</b>お気に入り</button>`:''}
+  </p>`;
 }
+/* who is in each list. Cloud: from the follows rows. Demo: only my own relations are known. */
+function followListUids(uid,kind){
+  if(kind==='fav') return Object.values(S.users).filter(x=>x.id!=='me'&&x.fav).map(x=>x.id);
+  if(kind==='friends'){   /* 友達 = mutual follows */
+    const fwd=new Set(followListUids(uid,'followers'));
+    return followListUids(uid,'following').filter(id=>fwd.has(id));
+  }
+  const rows=S.followRows||[];
+  let ids=kind==='following' ? rows.filter(r=>r.f===uid).map(r=>r.t) : rows.filter(r=>r.t===uid).map(r=>r.f);
+  if(uid==='me'){
+    const local=Object.values(S.users).filter(x=>x.id!=='me'&&(kind==='following'?x.following:x.followsMe)).map(x=>x.id);
+    ids=[...new Set([...ids,...local])];
+  }
+  return ids.filter(id=>S.users[id] && !S.blocked.includes(id));
+}
+function pushFollowList(uid,kind){
+  const owner=S.users[uid]; if(!owner) return;
+  const title=kind==='fav'?'お気に入り':kind==='friends'?'友達':kind==='following'?'フォロー中':'フォロワー';
+  const s=screenShell(uid==='me'||kind==='fav'?title:`${owner.name}の${title}`);
+  const body=s.querySelector('.js-scroll');
+  const ids=followListUids(uid,kind);
+  body.innerHTML = ids.length ? ids.map(id=>{
+    const u=S.users[id];
+    const tags=[u.following&&u.followsMe?'友達':u.followsMe?'フォローされています':''].filter(Boolean);
+    return `<div class="row tapable" data-fl-open="${escAttr(id)}">
+      ${uav(id,48)}
+      <div class="row-main">
+        <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
+        <div class="row-s">@${esc(u.handle||'')}${tags.length?`・${tags.join('・')}`:''}</div>
+      </div>
+    </div>`;
+  }).join('') : `<div class="empty"><h3>${kind==='fav'?'お気に入りの人はいません':kind==='friends'?'友達はいません':kind==='following'?'フォロー中の人はいません':'フォロワーはいません'}</h3>
+      <p>${kind==='fav'?'プロフィールの「お気に入り」から追加できます（相手には通知されません）':kind==='friends'?'お互いにフォローすると友達になります':'フォローすると、ここに並びます'}</p></div>`;
+  $$('[data-fl-open]',body).forEach(r=>{
+    r.addEventListener('pointerdown',e=>rippleAt(r,e));
+    r.addEventListener('click',()=>{ haptic(5); pushProfile(r.dataset.flOpen); });
+  });
+  push(s);
+}
+document.addEventListener('click',e=>{
+  const b=e.target instanceof Element ? e.target.closest('[data-fl]') : null;
+  if(!b) return;
+  e.stopPropagation(); haptic(5);
+  pushFollowList(b.dataset.flUid,b.dataset.fl);
+});
 function isFriend(uid){ const u=S.users[uid]; return !!(u && u.following && u.followsMe); }
 /* audience: '' = everyone, 'followers' = people who follow the author, 'friends' = mutual follows */
 function canSeePostAudience(p){
@@ -6970,6 +7026,7 @@ async function cloudSetFollow(uid,on){
 async function cloudRowsOptional(promise){ try{ return await cloudRows(promise); }catch(e){ console.warn('[iroha cloud] optional table',e?.message||e); return []; } }
 function applyFollowRows(rows){
   Object.values(S.users).forEach(u=>{ u.following=false; u.followsMe=false; u.followers=0; u.followingCount=0; });
+  S.followRows=(rows||[]).map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)}));
   (rows||[]).forEach(r=>{
     const f=localKey(r.follower_id), t=localKey(r.followee_id);
     if(S.users[t]) S.users[t].followers=(S.users[t].followers||0)+1;
@@ -7229,6 +7286,8 @@ function pushProfile(uid){
       const on=!u.following; u.following=on; haptic(10);
       u.followers=Math.max(0,(u.followers||0)+(on?1:-1));
       S.users.me.followingCount=Math.max(0,(S.users.me.followingCount||0)+(on?1:-1));
+      S.followRows=(S.followRows||[]).filter(r=>!(r.f==='me'&&r.t===uid));
+      if(on) S.followRows.push({f:'me',t:uid});
       cloudSetFollow(uid,on).catch(e=>{ cloudErr('follow',e); toast('フォローを保存できませんでした'); });
       toast(on?'フォローしました':'フォローを解除しました');
       const b=$('#followBtn',body);
