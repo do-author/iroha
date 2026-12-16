@@ -3902,6 +3902,11 @@ const CLOUD={
   rtQueue:[], rtSeq:0,
   dmChannel:null, dmChannelKey:'',
   postChannels:new Map(),
+  /* What this device has learned is gone, shared by post detail and the 通知 tab so
+     the two never disagree: deleted reply ids, and withdrawn likes as "postId:userKey".
+     replyText: bodies of replies the 通知 tab shows but S.posts does not hold. */
+  goneReplies:new Set(), goneLikes:new Set(), replyText:new Map(),
+  notesRefreshing:0,
   dmWarmCacheTimer:null,
   /* Opening a DM writes last_read_at. That write comes back through Realtime;
      do not turn our own read receipt into a full app reload. */
@@ -4706,13 +4711,29 @@ async function cloudRefreshPostReplies(p){
   if(!CLOUD.enabled || !p?.id || !p.cloud) return p?.rep||[];
 
   const sb=CLOUD.client, me=CLOUD.userId;
-  const rows=await cloudRows(
-    sb.from('replies')
-      .select('*')
-      .eq('post_id',p.id)
-      .order('created_at',{ascending:true})
-      .limit(1000)
-  );
+  /* v14.11: the post's likes are fetched with its replies, so post detail and the
+     通知 tab (which hides withdrawn likes) always agree */
+  const [rows,postLikes]=await Promise.all([
+    cloudRows(
+      sb.from('replies')
+        .select('*')
+        .eq('post_id',p.id)
+        .order('created_at',{ascending:true})
+        .limit(1000)
+    ),
+    cloudRows(sb.from('post_likes').select('user_id').eq('post_id',p.id))
+  ]);
+  p.likes=postLikes.length;
+  p.liked=postLikes.some(x=>x.user_id===me);
+  const likers=new Set(postLikes.map(x=>localKey(x.user_id)));
+  [...S.notes.like].forEach(n=>{
+    if(n.kind!=='like' || n.p!==p.id) return;
+    if(likers.has(n.u)) CLOUD.goneLikes.delete(`${p.id}:${n.u}`);
+    else CLOUD.goneLikes.add(`${p.id}:${n.u}`);
+  });
+  /* replies this device showed that the server no longer has */
+  const stillThere=new Set(rows.map(r=>String(r.id)));
+  const goneIds=(p.rep||[]).filter(r=>r.cloud && r.id && !stillThere.has(String(r.id))).map(r=>r.id);
 
   /* 更新中に初めて現れた返信者も、その場で表示できるようプロフィールだけ補う。 */
   const relatedIds=[...new Set(rows.flatMap(r=>[r.author_id,r.reply_to]).filter(Boolean))];
@@ -4765,6 +4786,10 @@ async function cloudRefreshPostReplies(p){
   await attachMediaLists('reply', reps, r=>r.id);
   p.rep=reps;
   p.replies=reps.length;
+  /* tell the other screens (other copies of the post, the 通知 tab) */
+  goneIds.forEach(id=>cloudMarkReplyGone(id));
+  syncCard(p);
+  cloudRepaintSharedViews();
   return reps;
 }
 
@@ -4782,7 +4807,10 @@ function cloudViewSignature(){
     c.id,c.u,c.unread,c.ts,!!c.pin,!!c.hidden,
     (c.msgs||[]).map(m=>[m.id,!!m.me,m.t||'',!!m.sys,m.ts])
   ]);
-  const notes=[...S.notes.like,...S.notes.reply].filter(n=>n.cloud).map(n=>[n.id,n.u,n.p||'',n.t,n.s||'',n.ts]);
+  const notes=[...S.notes.like,...S.notes.reply].filter(n=>n.cloud).map(n=>{
+    const v=noteText(n);
+    return [n.id,n.u,n.p||'',v.t,v.s||'',n.ts,noteIsGone(n)];
+  });
   const seen=[...S.noteSeen].sort();
   const blocked=[...S.blocked].sort();
   const muted=[...S.muted].sort();
@@ -5049,14 +5077,9 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
       p.req=isPostRequested(p.id) && !!S.chats.find(c=>c.u===p.u);
     });
 
-    S.notes={like:[],reply:[]};
-    for(const n of notes){
-      const actor=localKey(n.actor_id);
-      if(S.blocked.includes(actor) || !S.users[actor]) continue;
-      const made=cloudNoteFromRow(n);
-      if(made) S.notes[made.list].push(made.item);
-      if(n.read_at) S.noteSeen.add(n.id);
-    }
+    /* v14.11: the same builder as the 通知 tab's own refresh (checks that the
+       likes / replies behind the notifications still exist) */
+    await cloudApplyNotificationRows(notes);
     const hiddenCachedPosts=S.posts.some(p=>p.cloud && p.u!=='me' && !S.users[p.u]);
     if(!initial && beforeSig!==cloudViewSignature()) cloudRefreshUI(applyPosts || blockListChanged || muteListChanged || hiddenCachedPosts);
     /* Background reloads (Realtime / 30 s poll / push) keep the Home snapshot as is,
@@ -5069,8 +5092,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
   finally{
     CLOUD.reloading=false;
     /* Realtime changes that arrived meanwhile: this reload's snapshot may predate them */
-    const held=CLOUD.rtQueue.splice(0);
-    held.forEach(fn=>Promise.resolve().then(fn).catch(e=>console.warn('[iroha realtime]',e)));
+    cloudRtFlush();
     if(CLOUD.reloadAgain){
       const nextApplyPosts=CLOUD.reloadAgainApplyPosts;
       CLOUD.reloadAgain=false; CLOUD.reloadAgainApplyPosts=false;
@@ -5112,16 +5134,115 @@ function cloudScheduleReload(){
 }
 /* One notification row → the item shown in the 通知 tab ({list:'like'|'reply', item}),
    or null for a kind this build does not show. The caller checks block/unknown actor.
-   replyText: the reply's body when the reply is not loaded in S.posts. */
-function cloudNoteFromRow(n, replyText){
+   The item keeps ids only; its text is made when it is painted (noteText), from the
+   same S.posts that post detail shows, so the two screens cannot disagree. */
+function cloudNoteFromRow(n){
   const actor=localKey(n.actor_id);
-  const p=S.posts.find(x=>x.id===n.post_id), r=p?.rep?.find(x=>x.id===n.reply_id);
-  const un=S.users[actor]||{name:'ユーザー'};
-  const item={id:n.id,u:actor,p:n.post_id,ts:new Date(n.created_at).getTime(),cloud:true};
-  if(n.kind==='like'){ item.t=`${un.name}があなたの投稿にいいねしました`; item.s=p?`「${(p.t||'').slice(0,18)}」`:''; return {list:'like',item}; }
-  if(n.kind==='reply'){ item.t=`${un.name}があなたの投稿に返信しました`; item.s=(r?.t||replyText||'').slice(0,80); return {list:'reply',item}; }
-  if(n.kind==='follow'){ item.p=null; item.openUser=actor; item.t=`${un.name}があなたをフォローしました`; item.s='フォロー'; return {list:'like',item}; }
+  const item={id:n.id,u:actor,p:n.post_id,r:n.reply_id||null,kind:n.kind,ts:new Date(n.created_at).getTime(),cloud:true};
+  if(n.kind==='like') return {list:'like',item};
+  if(n.kind==='reply') return {list:'reply',item};
+  if(n.kind==='follow'){ item.p=null; item.openUser=actor; return {list:'like',item}; }
   return null;
+}
+/* the two lines of a notification row. Demo notifications carry their text. */
+function noteText(n){
+  if(!n?.kind) return {t:n?.t||'', s:n?.s||''};
+  const un=S.users[n.u]||{name:'ユーザー'};
+  if(n.kind==='like'){
+    const p=S.posts.find(x=>x.id===n.p);
+    return {t:`${un.name}があなたの投稿にいいねしました`, s:p?`「${(p.t||'').slice(0,18)}」`:''};
+  }
+  if(n.kind==='reply'){
+    const p=S.posts.find(x=>x.id===n.p), r=p?.rep?.find(x=>x.id===n.r);
+    return {t:`${un.name}があなたの投稿に返信しました`, s:(r?.t||CLOUD.replyText.get(n.r)||'').slice(0,80)};
+  }
+  if(n.kind==='follow') return {t:`${un.name}があなたをフォローしました`, s:'フォロー'};
+  return {t:'',s:''};
+}
+/* a notification whose like was withdrawn or whose reply was deleted is not shown */
+function noteIsGone(n){
+  if(n?.kind==='like') return CLOUD.goneLikes.has(`${n.p}:${n.u}`);
+  if(n?.kind==='reply') return !!n.r && CLOUD.goneReplies.has(n.r);
+  return false;
+}
+/* Anything that learns a reply is gone (Realtime DELETE, a post-detail fetch, the
+   通知 check, my own delete) calls this, so every screen drops it at once. */
+function cloudMarkReplyGone(id){
+  if(!id) return;
+  CLOUD.goneReplies.add(String(id));
+  CLOUD.replyText.delete(String(id));
+  for(const p of S.posts){
+    if(!p.rep?.some(r=>String(r.id)===String(id))) continue;
+    p.rep=p.rep.filter(r=>String(r.id)!==String(id));
+    p.replies=p.rep.length;
+    syncCard(p);
+  }
+  cloudRepaintSharedViews();
+}
+/* repaint what shows replies / notifications: open post details and the 通知 tab
+   (which stays in the DOM behind a pushed screen) */
+function cloudRepaintSharedViews(){
+  $$('.screen[data-post]').forEach(sc=>sc._repaintReplies?.());
+  if(PANES.bell && noteViewSig()!==lastNoteViewSig) quiet(()=>renderNotes());
+  syncNavBadges();
+}
+/* what the 通知 tab shows; renderNotes() remembers it so unchanged lists are not rebuilt */
+let lastNoteViewSig='';
+function noteViewSig(){
+  return JSON.stringify(['like','reply'].map(k=>visibleNotes(k).map(n=>{ const v=noteText(n); return [n.id,v.t,v.s]; })));
+}
+/* Check that the likes and replies the notifications point at still exist
+   (2 requests at most), and keep the bodies of replies S.posts does not hold. */
+async function cloudVerifyNoteTargets(rows){
+  const sb=CLOUD.client;
+  const likeRows=rows.filter(n=>n.kind==='like' && n.post_id && n.actor_id);
+  const postIds=[...new Set(likeRows.map(n=>n.post_id))];
+  const actorIds=[...new Set(likeRows.map(n=>n.actor_id))];
+  const replyIds=[...new Set(rows.filter(n=>n.kind==='reply' && n.reply_id).map(n=>n.reply_id))];
+  const [likes,reps]=await Promise.all([
+    postIds.length ? cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',postIds).in('user_id',actorIds)) : [],
+    replyIds.length ? cloudRows(sb.from('replies').select('id,body').in('id',replyIds)) : []
+  ]);
+  const liked=new Set(likes.map(x=>`${x.post_id}:${x.user_id}`));
+  for(const n of likeRows){
+    const key=`${n.post_id}:${localKey(n.actor_id)}`;
+    if(liked.has(`${n.post_id}:${n.actor_id}`)) CLOUD.goneLikes.delete(key); else CLOUD.goneLikes.add(key);
+  }
+  const alive=new Map(reps.map(r=>[String(r.id),r]));
+  for(const id of replyIds){
+    const r=alive.get(String(id));
+    if(r) CLOUD.replyText.set(String(id),r.body||'');
+    else cloudMarkReplyGone(id);
+  }
+}
+/* Build the 通知 tab from notification rows (newest first): the same code for the
+   full reload and for the light refresh below. */
+async function cloudApplyNotificationRows(rows){
+  const missing=rows.map(n=>n.actor_id).filter(id=>id && !S.users[localKey(id)]);
+  if(missing.length){ for(const row of await cloudFetchProfileRows(missing)) cloudApplyProfileRow(row); }
+  await cloudVerifyNoteTargets(rows);
+  S.notes={like:[],reply:[]};
+  for(const n of rows){
+    const actor=localKey(n.actor_id);
+    if(S.blocked.includes(actor) || !S.users[actor]) continue;
+    const made=cloudNoteFromRow(n);
+    if(made) S.notes[made.list].push(made.item);
+    if(n.read_at) S.noteSeen.add(n.id);
+  }
+}
+/* Light refresh for opening the 通知 tab: notifications only (1 request, plus at
+   most 2 checks and missing profiles), not the whole app. */
+async function cloudRefreshNotes(){
+  if(!CLOUD.enabled) return;
+  CLOUD.notesRefreshing++;
+  try{
+    const rows=await cloudRows(CLOUD.client.from('notifications').select('*')
+      .eq('recipient_id',CLOUD.userId).order('created_at',{ascending:false}).limit(100));
+    await cloudApplyNotificationRows(rows);
+  }finally{
+    CLOUD.notesRefreshing--;
+    cloudRtFlush();
+  }
 }
 
 /* =========================================================
@@ -5133,25 +5254,44 @@ function cloudNoteFromRow(n, replyText){
    - profiles (UPDATE): applied in place when the person is shown here
    - direct_chats / favorites / user_blocks / user_mutes: filtered to me; these
      are rare relationship changes, so they still run one full reload
-   - replies: one channel per open post-detail screen (cloudWatchPostReplies)
+   - replies: one channel per open post-detail screen (cloudWatchPostReplies);
+     a deleted reply this device holds is dropped from every screen at once
+     (cloudMarkReplyGone)
    - posts / post_likes / reply_likes: not listened to. Numbers are picked up
-     by the 30 s check (an accepted delay of 30–60 s).
-   DELETE events cannot be filtered and carry only the primary key, so they are
-   matched against ids already on this device and otherwise ignored.
+     by the 30 s check (an accepted delay of 30–60 s). Unfiltered post_likes
+     DELETEs would reach everyone and, as RLS does not apply to DELETE, show who
+     withdrew which like; withdrawn likes are found by checking instead
+     (cloudVerifyNoteTargets, cloudRefreshPostReplies).
+   DELETE events with a filter on a non-key column never arrive (replica identity
+   default), so deletes are subscribed without a filter; they carry only the
+   primary key, and are matched against ids already on this device.
+   Post detail and the 通知 tab share CLOUD.goneReplies / goneLikes and build
+   their text from the same S.posts, so moving between them shows the same data.
    ========================================================= */
 function cloudRtNew(payload){ return payload?.new && Object.keys(payload.new).length ? payload.new : null; }
 function cloudRtOld(payload){ return payload?.old && Object.keys(payload.old).length ? payload.old : null; }
 /* A change arriving during a full reload would be overwritten by that reload's
    older snapshot: hold it and apply it when the reload ends (cloudReloadAll). */
 function cloudRtApply(fn){
-  if(CLOUD.reloading){ CLOUD.rtQueue.push(fn); return; }
+  if(CLOUD.reloading || CLOUD.notesRefreshing){ CLOUD.rtQueue.push(fn); return; }
   Promise.resolve().then(fn).catch(e=>console.warn('[iroha realtime]',e));
 }
+/* run what was held, once no full reload / notification refresh is running */
+function cloudRtFlush(){
+  if(CLOUD.reloading || CLOUD.notesRefreshing) return;
+  const held=CLOUD.rtQueue.splice(0);
+  held.forEach(fn=>Promise.resolve().then(fn).catch(e=>console.warn('[iroha realtime]',e)));
+}
+/* Debug switch: localStorage['iroha:debug:rt']='1' logs every Realtime event and
+   channel status to the console (to check on a phone that DELETEs really arrive). */
+const RT_DEBUG=(()=>{ try{ return localStorage.getItem('iroha:debug:rt')==='1'; }catch(_){ return false; } })();
+function cloudRtLog(...a){ if(RT_DEBUG) console.log('[iroha rt]',...a); }
 /* Subscribe; after a lost connection comes back, one full reload catches up on
    what was missed. A channel removed on purpose never comes back, so it never reloads. */
 function cloudRtSubscribe(ch){
   let down=false;
   return ch.subscribe(status=>{
+    cloudRtLog('channel',ch.topic,status);
     if(status==='SUBSCRIBED'){ if(down){ down=false; cloudScheduleReload(); } }
     else if(status==='CHANNEL_ERROR' || status==='TIMED_OUT' || status==='CLOSED') down=true;
   });
@@ -5176,15 +5316,17 @@ async function cloudRtNotification(payload){
     for(const row of await cloudFetchProfileRows([n.actor_id])) cloudApplyProfileRow(row);
   }
   if(S.blocked.includes(actor) || !S.users[actor]) return;
-  let replyText;
-  if(n.kind==='reply' && n.reply_id){
+  /* a new like notification means the like exists (again) */
+  if(n.kind==='like' && payload.eventType==='INSERT') CLOUD.goneLikes.delete(`${n.post_id}:${actor}`);
+  if(n.kind==='reply' && n.reply_id && !CLOUD.replyText.has(String(n.reply_id))){
     const p=S.posts.find(x=>x.id===n.post_id);
     if(!p?.rep?.some(x=>x.id===n.reply_id)){
-      const rows=await cloudRows(CLOUD.client.from('replies').select('body').eq('id',n.reply_id).limit(1));
-      replyText=rows[0]?.body||'';
+      const rows=await cloudRows(CLOUD.client.from('replies').select('id,body').eq('id',n.reply_id).limit(1));
+      if(rows[0]) CLOUD.replyText.set(String(n.reply_id),rows[0].body||'');
+      else cloudMarkReplyGone(n.reply_id);    /* already deleted again */
     }
   }
-  const made=cloudNoteFromRow(n,replyText); if(!made) return;
+  const made=cloudNoteFromRow(n); if(!made) return;
   S.notes.like=S.notes.like.filter(x=>x.id!==n.id);
   S.notes.reply=S.notes.reply.filter(x=>x.id!==n.id);
   S.notes[made.list].push(made.item);
@@ -5251,13 +5393,15 @@ function cloudRtProfile(payload){
   cloudApplyProfileRow(row);
   cloudRefreshUI(false);
 }
+/* A deleted reply is dropped everywhere at once — every post holding it, open
+   post details and the 通知 tab — not only in an open post detail. Deletes of
+   replies this device does not hold (everyone's deletes arrive here) are ignored. */
 function cloudRtReplyDeleted(payload){
   const old=cloudRtOld(payload); if(!old?.id) return;
   cloudSweepPostChannels();
-  $$('.screen[data-post]').forEach(sc=>{
-    const p=S.posts.find(x=>x.id===sc.dataset.post);
-    if(p?.rep?.some(r=>String(r.id)===String(old.id))) sc._syncReplies?.();
-  });
+  const known=S.posts.some(p=>p.rep?.some(r=>String(r.id)===String(old.id))) ||
+    [...S.notes.reply].some(n=>String(n.r)===String(old.id));
+  if(known) cloudMarkReplyGone(old.id);
 }
 
 /* Messages: one channel listening to exactly the chats in S.chats (the filter takes
@@ -5274,7 +5418,7 @@ function cloudSyncDmChannel(){
   for(let i=0;i<ids.length;i+=100){
     ch=ch.on('postgres_changes',
       {event:'INSERT',schema:'public',table:'messages',filter:`chat_id=in.(${ids.slice(i,i+100).join(',')})`},
-      p=>cloudRtApply(()=>cloudRtMessage(p)));
+      p=>{ cloudRtLog('messages',p?.eventType,p); cloudRtApply(()=>cloudRtMessage(p)); });
   }
   CLOUD.dmChannel=cloudRtSubscribe(ch);
 }
@@ -5283,7 +5427,7 @@ function cloudSyncDmChannel(){
 function cloudWatchPostReplies(screen,pid){
   if(!CLOUD.enabled || !CLOUD.client || !CLOUD.channel || !cloudRtIsUuid(pid)) return;
   cloudSweepPostChannels();
-  const sync=()=>{ if(screen.isConnected) screen._syncReplies?.(); else cloudSweepPostChannels(); };
+  const sync=p=>{ cloudRtLog('replies',p?.eventType,p); if(screen.isConnected) screen._syncReplies?.(); else cloudSweepPostChannels(); };
   let ch=CLOUD.client.channel(`iroha-post-${++CLOUD.rtSeq}`);
   for(const event of ['INSERT','UPDATE']){
     ch=ch.on('postgres_changes',{event,schema:'public',table:'replies',filter:`post_id=eq.${pid}`},sync);
@@ -5303,7 +5447,8 @@ function cloudStartRealtime(){
   const me=CLOUD.userId;
   let ch=CLOUD.client.channel('iroha-live');
   const on=(table,event,filter,fn)=>{
-    ch=ch.on('postgres_changes',{event,schema:'public',table,...(filter?{filter}:{})},fn);
+    ch=ch.on('postgres_changes',{event,schema:'public',table,...(filter?{filter}:{})},
+      p=>{ cloudRtLog(table,p?.eventType||event,p); fn(p); });
   };
   const held=fn=>payload=>cloudRtApply(()=>fn(payload));
   const reloadIfMine=cols=>payload=>{
@@ -6631,7 +6776,7 @@ function moveNavInd(animate=true){
   if(!animate) requestAnimationFrame(()=>ind.style.transition='');
 }
 
-function visibleNotes(kind){ return (S.notes[kind]||[]).filter(n=>!S.muted.includes(n.u)); }
+function visibleNotes(kind){ return (S.notes[kind]||[]).filter(n=>!S.muted.includes(n.u) && !noteIsGone(n)); }
 function unseenIn(kind){ return visibleNotes(kind).filter(n=>!S.noteSeen.has(n.id)).length; }
 function unseenNotes(){ return unseenIn('like')+unseenIn('reply'); }
 
@@ -6728,6 +6873,12 @@ function goTab(id){
   /* A newly-built pane already rendered itself. Rendering it again here
      restarted profile/content entrance animations and made the profile tab feel late. */
   if(existed) quiet(()=>refreshPane(id));
+  /* v14.11: opening 通知 fetches the notifications alone (not the whole app) */
+  if(id==='bell' && CLOUD.enabled){
+    cloudRefreshNotes()
+      .then(()=>{ if(S.tab==='bell') cloudRepaintSharedViews(); })
+      .catch(e=>console.warn('[iroha cloud] notes refresh',e));
+  }
   moveNavInd(true);
   syncNavBadges();
   $('#navwrap').classList.remove('hide');
@@ -7077,6 +7228,7 @@ function moveSeg(seg, ind, animate=true){
 }
 function renderNotes(animate){
   const host=$('#noteList'); if(!host) return;
+  lastNoteViewSig=noteViewSig();
   const q=QUIET;
   const list=visibleNotes(noteSeg);
   const seg=$('#noteSeg');
@@ -7097,14 +7249,15 @@ function renderNotes(animate){
   let firstFresh=true;
   const paint=()=>{
     host.innerHTML = list.length ? list.map(n=>{
+      const v=noteText(n);
       const fresh=noteFresh.has(n.id);
       const newest=fresh&&firstFresh; if(fresh) firstFresh=false;
       return `
       <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
         <button class="av-tap" data-user="${n.u}" style="display:contents">${uav(n.u,48)}</button>
         <div class="row-main">
-          <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(n.t)}</div>
-          <div class="row-s">${esc(n.s)}・${ago(n.ts)}</div>
+          <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(v.t)}</div>
+          <div class="row-s">${esc(v.s)}・${ago(n.ts)}</div>
         </div>
         <button class="p-more" data-note="${n.id}" aria-label="その他">${I.dots}</button>
       </div>`;}).join('')
@@ -8533,15 +8686,33 @@ function pushPostDetail(pid){
     (p.rep||[]).map(r=>[replyKey(r),r.u,r.t,r.to||'',r.ts,r.likes,!!r.liked,mediaListOf(r).length]),
     S.blocked, S.muted
   ]);
+  /* the like counter: cheap, so always brought up to date (v14.11) */
+  const paintLike=()=>{
+    livePost();
+    likeBtn.classList.toggle('liked',!!p.liked);
+    likeBtn.querySelector('.num').textContent=p.likes+'件のいいね';
+  };
   /* repaint the reply list and every counter that shows this post's reply count */
   function refreshRepliesView(fresh){
     livePost();
     paintReplies(fresh);
+    paintLike();
     const repNum=$('#pdRepCount',s)?.querySelector('.num');
     if(repNum) repNum.textContent=p.replies+'件の返信';
     syncCard(p);
   }
   paintReplies();
+  /* Called when another path changed this post's data (a reply deleted elsewhere,
+     the 通知 check). The reply list is rebuilt only if it really changed, so a
+     playing reply video is not reset. */
+  s._repaintReplies=()=>{
+    if(!s.isConnected) return;
+    livePost();
+    if(replySig()!==paintedSig){ refreshRepliesView(); return; }
+    paintLike();
+    const repNum=$('#pdRepCount',s)?.querySelector('.num');
+    if(repNum) repNum.textContent=p.replies+'件の返信';
+  };
 
   /* Fetch this post's replies from the server: on open, on pull-to-refresh and on
      every background reload (Realtime / 30 s poll / push), via s._syncReplies.
@@ -8560,10 +8731,11 @@ function pushPostDetail(pid){
           await cloudRefreshPostReplies(cur);
           /* a reload may have replaced the post object while we were waiting */
           const now=livePost();
-          if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; }
+          if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; now.likes=cur.likes; now.liked=cur.liked; }
           dropDeletingReplies(now);
           if(!s.isConnected) return;
           if(syncForce || replySig()!==paintedSig){ syncForce=false; refreshRepliesView(); }
+          else paintLike();
         }while(syncAgain && s.isConnected);
       }finally{ syncRun=null; }
     })();
@@ -8723,6 +8895,7 @@ function openReplyMenu(ref, after){
           return;
         }
         toast('返信を削除しました');
+        cloudMarkReplyGone(gone.id);       /* every screen, incl. its notification */
         /* reload from the server so the list matches what was really stored */
         try{ await cloudRefreshPostReplies(live); }
         catch(e){ console.warn('[iroha cloud] reload replies after delete',e); }
