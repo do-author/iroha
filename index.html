@@ -3638,7 +3638,7 @@ html[data-theme="night"] body,
   -webkit-backdrop-filter:none !important;
   backdrop-filter:none !important;
   margin:0 -12px !important;
-  padding:14px 16px 12px !important;
+  padding:10px 16px 8px !important;
 }
 [data-theme="night"] .card,
 [data-theme="night"] .tabpane[data-pane] .card{
@@ -3962,6 +3962,12 @@ html[data-theme="dark"][data-mono="1"] .replysend{background:rgba(255,255,255,.1
 html[data-theme="dark"][data-mono="1"] .replysend.live{box-shadow:0 4px 14px rgba(0,0,0,.5)}
 html[data-theme="dark"][data-mono="1"] .bigbtn{box-shadow:0 6px 18px rgba(0,0,0,.45)}
 html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:var(--ink)}
+
+/* default (night) theme: the big sheet button (e.g. 話したいことを伝える) had a yellow glow */
+[data-theme="night"] .bigbtn:not(.danger){box-shadow:0 6px 18px rgba(8,6,22,.38)}
+/* 話す button: smaller */
+.talkbtn{padding:6px 12px; gap:5px; font-size:12.5px}
+.talkbtn svg{width:15px; height:15px}
 </style>
 </head>
 <body>
@@ -3986,7 +3992,7 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.0';
+const APP_VER='14.1';
 
 
 /* =========================================================
