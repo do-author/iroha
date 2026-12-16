@@ -339,7 +339,6 @@ html[data-theme="night"] body::after{
 [data-theme="night"] :focus,
 [data-theme="night"] :focus-visible,
 [data-theme="night"] .searchbar:focus-within,
-[data-theme="night"] .replyfield:focus,
 [data-theme="night"] .field input:focus,
 [data-theme="night"] .field textarea:focus,
 [data-theme="night"] input:focus,
@@ -354,7 +353,6 @@ html[data-theme="night"] body::after{
 [data-theme="night"] .pill-official,
 [data-theme="night"] .newchip,
 [data-theme="night"] .tag,
-[data-theme="night"] .replysend.live,
 [data-theme="night"] .sendbtn.live{
   background:rgba(192,183,216,.16);
   color:#F1EDF8;
@@ -380,7 +378,6 @@ html[data-theme="night"] body::after{
 
 /* In light test mode, keep text legible over the sky while preserving glass. */
 [data-theme="night"] .media-off,
-[data-theme="night"] .replying,
 [data-theme="night"] .daychip,
 [data-theme="night"] .syschip,
 [data-theme="night"] .aplayer{
@@ -564,7 +561,6 @@ html[data-theme="night"] body::after{
 [data-theme="night"] .field,
 [data-theme="night"] .searchbar,
 [data-theme="night"] .msgfield,
-[data-theme="night"] .replyfield,
 [data-theme="night"] .obox textarea,
 [data-theme="night"] .dm-compose-shell{
   background:rgba(233,228,247,.07);
@@ -618,14 +614,14 @@ body{
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 :focus-visible{outline:none}
-.msgfield:focus-visible,.replyfield:focus-visible,.field input:focus-visible,
+.msgfield:focus-visible,.field input:focus-visible,
 .field textarea:focus-visible,.obox textarea:focus-visible{outline:none}
-.msgfield,.replyfield{
+.msgfield{
   -webkit-appearance:none; appearance:none;
   resize:none; overflow-y:auto; scrollbar-width:none;
 }
-.msgfield::-webkit-scrollbar,.replyfield::-webkit-scrollbar{display:none;width:0;height:0}
-.msgfield::-webkit-resizer,.replyfield::-webkit-resizer{display:none}
+.msgfield::-webkit-scrollbar{display:none;width:0;height:0}
+.msgfield::-webkit-resizer{display:none}
 
 /* ---------- app frame ---------- */
 #app{
@@ -664,14 +660,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .appbar.stuck{border-bottom-color:var(--glass-line)}
 .appbar-row{display:flex; align-items:center; gap:12px; min-height:34px}
 .brand{display:flex; align-items:baseline; gap:9px; margin-right:auto}
-.brand-dot{
-  width:26px;height:26px;border-radius:50%;
-  background:radial-gradient(circle at 34% 32%,#FFF0B4,var(--accent) 62%,var(--accent-deep));
-  box-shadow:var(--glow);
-  align-self:center; flex:0 0 auto;
-  animation:dotIn 900ms var(--spring) both;
-}
-@keyframes dotIn{0%{transform:scale(.2) rotate(-90deg);opacity:0}100%{transform:none;opacity:1}}
 .brand-name{font-family:"Snell Roundhand","Segoe Script","Brush Script MT",cursive; font-size:28px; font-weight:600; letter-spacing:.01em; line-height:1}
 .brand-ver{font-size:11px; font-weight:700; color:var(--ink-3); letter-spacing:.02em}
 .iconbtn{
@@ -755,7 +743,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   transition:transform var(--dur-2) var(--spring)}
 .av:active{transform:scale(.92)}
 .av svg{display:block;width:100%;height:100%}
-.p-meta{flex:1 1 auto; min-width:0}
 .p-line{display:flex; align-items:center; gap:5px; flex-wrap:nowrap; line-height:1.35; min-width:0}
 .p-name{font-size:15px; font-weight:800; letter-spacing:-.01em; white-space:nowrap; flex:0 0 auto}
 .gtag{
@@ -809,17 +796,11 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .p-more:active{transform:scale(.8); color:var(--ink)}
 .p-line .p-more{margin-left:4px}
 .p-body{margin:9px 0 0; font-size:16px; font-weight:600; line-height:1.64; letter-spacing:.005em; word-break:break-word; white-space:pre-wrap}
-.p-full .p-body{padding-left:0}
 .p-col{flex:1 1 auto; min-width:0}
 .tag{
   display:inline-block; margin-top:9px;
   font-size:12.5px; font-weight:700; line-height:1.25; padding:4px 11px; border-radius:9px;
 }
-.tag-hitorigoto{background:#F6F0DC;color:#7B6A42}
-.tag-soudan{background:#EDE9F7;color:#625787}
-.tag-zatsudan{background:#E7F0E8;color:#4E6B54}
-.tag-shitsumon{background:#F5ECE7;color:#87614F}
-.tag-shumi{background:#E6EFF6;color:#4B6075}
 .tag-arch{background:var(--field);color:var(--ink-3)}
 .p-foot{display:flex; align-items:center; gap:22px; margin-top:9px}
 .act{
@@ -1019,7 +1000,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 }
 [data-theme="dark"] .pill-official{background:#4A3D14;color:var(--accent)}
 .prof .bio{margin:13px 0 0; font-size:14.5px; font-weight:700; line-height:1.8; white-space:pre-wrap}
-.prof-actions{display:flex; gap:12px; justify-content:center; margin-top:18px}
 .obtn{
   display:inline-flex; align-items:center; gap:8px;
   border:1px solid var(--line); border-radius:999px;
@@ -1031,15 +1011,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .obtn.on svg{fill:var(--accent-ink); stroke:var(--accent-ink)}
 .obtn.wide{width:100%; justify-content:center; padding:12px}
 .note{margin:11px 0 0; font-size:11.5px; color:var(--ink-3); font-weight:600}
-.stats{
-  display:grid; grid-template-columns:repeat(3,1fr); margin:20px 20px 0;
-  border-top:1px solid var(--line); border-bottom:1px solid var(--line);
-  padding:16px 0;
-}
-.stat{text-align:center; position:relative}
-.stat+.stat::before{content:""; position:absolute; left:0; top:6px;bottom:6px; width:1px; background:var(--line)}
-.stat b{display:block; font-size:20px; font-weight:800; letter-spacing:-.02em}
-.stat span{font-size:12px; color:var(--ink-3); font-weight:700}
 
 /* underline tabs */
 .utabs{position:relative; display:flex; margin:6px 20px 0; border-bottom:1px solid var(--line)}
@@ -1303,32 +1274,10 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .muted-reply-chev{display:grid;place-items:center;flex:0 0 auto;transition:transform var(--dur-2) var(--ease-out)}
 .muted-reply-chev svg{width:18px;height:18px}
 .muted-reply-shell.open .muted-reply-chev{transform:rotate(90deg)}
-.mini-head{display:flex; align-items:center; gap:11px; flex-wrap:nowrap}
-.mini-who{display:flex; align-items:center; gap:6px; font-size:14.5px; font-weight:800;
-  min-width:0; flex:0 1 auto; overflow:hidden; white-space:nowrap}
-.mini-head .p-time{flex:0 0 auto; white-space:nowrap; margin-left:auto}
-.rep-line .p-more,.mini-head .p-more{margin-left:auto; flex:0 0 auto}
-.mini-head .p-more{margin-left:6px}
-.reply-src{
-  display:flex; align-items:center; gap:7px; margin:11px 0 0;
-  font-size:12.5px; font-weight:700; color:var(--ink-3);
-}
-.reply-src svg{width:15px;height:15px; flex:0 0 auto}
+.rep-line .p-more{margin-left:auto; flex:0 0 auto}
 .rep-foot{margin-top:8px; display:flex; align-items:center; gap:16px}
 .mention{color:var(--accent-deep); font-weight:800}
 [data-theme="dark"] .mention{color:var(--accent)}
-.replying{
-  display:flex; align-items:center; gap:8px;
-  padding:9px 14px; margin:0 14px -2px;
-  background:var(--field); border-radius:14px 14px 0 0;
-  font-size:12.5px; font-weight:700; color:var(--ink-2);
-  animation:riseIn 240ms var(--spring-soft) both;
-}
-.replying b{color:var(--ink)}
-.replying .x{margin-left:auto; width:24px;height:24px;border-radius:50%;
-  display:grid;place-items:center; color:var(--ink-3);
-  transition:transform var(--dur-2) var(--spring), background-color var(--dur-1) linear}
-.replying .x:active{transform:scale(.85); background:var(--line)}
 .rep.fresh{animation:repIn 620ms var(--spring-soft) both}
 @keyframes repIn{from{opacity:0; transform:translate3d(0,-10px,0) scale(.97)}to{opacity:1;transform:none}}
 
@@ -1341,7 +1290,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   transition:background-color var(--dur-3) var(--ease-out), border-color var(--dur-3) var(--ease-out);
 }
 .reply-dock .reply-bar{position:static; background:none; border-top:0; -webkit-backdrop-filter:none; backdrop-filter:none}
-.reply-dock .replying{margin:10px 14px 0; border-radius:14px}
 .reply-trigger{
   display:flex; align-items:center; gap:11px; width:100%;
   padding:11px 14px calc(var(--safe-b) + 11px);
@@ -1372,27 +1320,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   transition:background-color var(--dur-3) var(--ease-out), border-color var(--dur-3) var(--ease-out);
 }
 .reply-bar .av{align-self:center}
-.replyfield{
-  flex:1; background:var(--field); border:1px solid var(--line); border-radius:20px;
-  padding:10px 16px; font-size:15px; font-weight:600; resize:none; max-height:120px; line-height:1.55;
-  transition:background-color var(--dur-3) var(--ease-out), border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
-}
-.replyfield::placeholder{color:var(--ink-3)}
-.replyfield:focus{border-color:var(--accent); box-shadow:none}
-.replysend{
-  width:40px;height:40px;border-radius:50%; flex:0 0 auto; align-self:center;
-  display:grid;place-items:center;
-  background:rgba(247,206,69,.34); color:var(--ink-3);
-  transition:transform 420ms var(--spring), background-color 300ms var(--ease-out), color 260ms var(--ease-out), box-shadow 300ms var(--ease-out);
-}
-[data-theme="dark"] .replysend{background:rgba(251,211,77,.18)}
-.replysend.live{background:var(--accent); color:var(--accent-ink); box-shadow:0 4px 14px rgba(228,180,28,.4), var(--glow)}
-.replysend:active{transform:scale(.85)}
-.replysend.fly svg{animation:planeFly 520ms var(--ease-out)}
-@keyframes planeFly{
-  0%{transform:none} 35%{transform:translate3d(-5px,4px,0) scale(.86)}
-  100%{transform:translate3d(26px,-22px,0) scale(.5); opacity:0}
-}
 
 /* ---------- attachments ---------- */
 .media{
@@ -2386,19 +2313,10 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   display:grid; grid-template-columns:1.45fr repeat(4,minmax(0,1fr));
   gap:6px; margin-top:4px; width:100%;
 }
-.tagopt{
-  min-width:0; padding:9px 4px; border-radius:10px; font-size:12.5px; font-weight:800;
-  border:1.5px solid var(--line); color:var(--ink-2); white-space:nowrap;
-  transition:transform var(--dur-2) var(--spring), background-color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
-}
-.tagopt:active{transform:scale(.92)}
-.tagopt.on{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
 
 /* misc */
 .spin{width:18px;height:18px;border-radius:50%;border:2.5px solid rgba(0,0,0,.16);border-top-color:var(--accent-ink);animation:sp .7s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
-.fadein{animation:fadeIn 420ms var(--ease-out) both}
-@keyframes fadeIn{from{opacity:0}to{opacity:1}}
 
 /* iPhone: place the floating bottom nav at the same lower height as the reference. */
 @media (max-width: 600px){
@@ -2578,55 +2496,6 @@ html[data-theme="night"] body,
   100%{opacity:calc(var(--o) * .84); transform:scale(.94)}
 }
 
-/* Slow translucent cloud masses. They move independently and stay subtle. */
-[data-theme="night"] .sky-cloud{
-  position:absolute;
-  display:block;
-  width:78vw;
-  min-width:330px;
-  height:24vh;
-  min-height:150px;
-  border-radius:50%;
-  filter:blur(34px);
-  opacity:.15;
-  background:
-    radial-gradient(ellipse at 22% 54%, rgba(196,190,220,.58) 0 15%, transparent 38%),
-    radial-gradient(ellipse at 48% 45%, rgba(166,159,195,.48) 0 20%, transparent 45%),
-    radial-gradient(ellipse at 72% 57%, rgba(185,181,207,.42) 0 17%, transparent 41%);
-  transform:translate3d(0,0,0);
-}
-[data-theme="night"] .cloud-a{
-  top:18%;
-  left:-58%;
-  animation:irohaCloudA 58s linear infinite;
-}
-[data-theme="night"] .cloud-b{
-  top:50%;
-  left:55%;
-  opacity:.10;
-  transform:scale(.78);
-  animation:irohaCloudB 76s linear infinite;
-}
-[data-theme="night"] .cloud-c{
-  top:72%;
-  left:-62%;
-  opacity:.075;
-  transform:scale(.65);
-  animation:irohaCloudC 91s linear infinite;
-}
-@keyframes irohaCloudA{
-  from{transform:translate3d(0,0,0) scale(1)}
-  to{transform:translate3d(185vw,2vh,0) scale(1.05)}
-}
-@keyframes irohaCloudB{
-  from{transform:translate3d(0,0,0) scale(.78)}
-  to{transform:translate3d(-175vw,-1vh,0) scale(.82)}
-}
-@keyframes irohaCloudC{
-  from{transform:translate3d(0,0,0) scale(.65)}
-  to{transform:translate3d(190vw,-2vh,0) scale(.70)}
-}
-
 /* Shooting stars live inside the home sky, so they cannot disappear behind #app. */
 [data-theme="night"] .sky-meteor{
   position:absolute;
@@ -2737,7 +2606,6 @@ html[data-theme="night"] body,
 /* Do not animate sky if the OS asks for reduced motion. */
 @media (prefers-reduced-motion:reduce){
   [data-theme="night"] .sky-star,
-  [data-theme="night"] .sky-cloud,
   [data-theme="night"] .sky-meteor{
     animation:none !important;
   }
@@ -2871,19 +2739,6 @@ html[data-theme="night"] body,
   100%{opacity:calc(var(--o) * .83); transform:scale(.96)}
 }
 
-/* Clouds remain subtle so they add depth without covering the galaxy. */
-[data-theme="night"] .sky-cloud{
-  z-index:3;
-  opacity:.075 !important;
-  filter:blur(40px) !important;
-  background:
-    radial-gradient(ellipse at 20% 54%, rgba(179,185,215,.48) 0 15%, transparent 39%),
-    radial-gradient(ellipse at 49% 45%, rgba(151,154,192,.38) 0 20%, transparent 46%),
-    radial-gradient(ellipse at 75% 58%, rgba(172,169,205,.34) 0 17%, transparent 42%) !important;
-}
-[data-theme="night"] .cloud-b{opacity:.055 !important}
-[data-theme="night"] .cloud-c{opacity:.04 !important}
-
 /* More present shooting stars: longer tail, brighter head, still occasional. */
 [data-theme="night"] .sky-meteor{
   z-index:4;
@@ -2956,7 +2811,6 @@ html[data-theme="night"] body,
 
 @media (prefers-reduced-motion:reduce){
   [data-theme="night"] .sky-star.twinkle,
-  [data-theme="night"] .sky-cloud,
   [data-theme="night"] .sky-meteor{
     animation:none !important;
   }
@@ -3537,8 +3391,7 @@ html[data-theme="night"] body,
 /* 横遷移中だけ夜空の装飾アニメーションを止める。
    位置・透明度・色は変更せず、遷移が終われば即再開。 */
 #app.anim .home-sky *,
-#app.anim .sky-stars *,
-#app.anim .sky-cloud{
+#app.anim .sky-stars *{
   animation-play-state:paused !important;
 }
 
@@ -3726,19 +3579,6 @@ html[data-theme="night"] body,
 /* DM grid: one "restore filter" button for the whole group, on the last tile */
 .mstrip-dmgrid .mstrip-item:not(:last-child) .media-filter-restore{display:none}
 
-/* composer: poster filter switch (only while a photo/video is attached) */
-.attbtn-rect.cm-filter{
-  flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:7px;
-  min-width:84px; padding:9px 14px; border-radius:10px;
-  font-size:12.5px; font-weight:800; white-space:nowrap;
-  border:1.5px solid var(--line); color:var(--ink-2); background:transparent;
-  transition:transform var(--dur-2) var(--spring), background-color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
-}
-.attbtn-rect.cm-filter[hidden]{display:none}
-.attbtn-rect.cm-filter svg{width:17px;height:17px}
-.attbtn-rect.cm-filter:active{transform:scale(.93)}
-.attbtn-rect.cm-filter.on{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
-
 /* viewer top bar stays black in every theme (night theme gave it a navy glass bar) */
 .media-viewer-screen .media-viewer-nav{
   background:linear-gradient(to bottom,rgba(0,0,0,.94),rgba(0,0,0,.7),transparent) !important;
@@ -3856,8 +3696,6 @@ html[data-theme="night"] body,
 /* follow counts + follow button */
 .follow-counts{display:flex; gap:16px; justify-content:center; margin:10px 0 0; font-size:13px; font-weight:700; color:var(--ink-3)}
 .follow-counts b{color:var(--ink); font-weight:800; margin-right:4px}
-.prof-actions{flex-wrap:wrap; gap:8px}
-.prof-actions .obtn{padding:10px 15px; font-size:13.5px}
 .obtn.follow-btn{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
 .obtn.follow-btn.on{background:transparent; border-color:var(--line); color:var(--ink)}
 
@@ -3932,7 +3770,6 @@ html[data-theme="light"][data-mono="1"]{
 }
 html[data-theme="light"][data-mono="1"] .navbtn .bdg.soft{box-shadow:0 0 0 2.5px var(--nav-ring)}
 html[data-theme="light"][data-mono="1"] .segdot{box-shadow:none}
-html[data-theme="light"][data-mono="1"] .replysend{background:rgba(26,25,23,.08)}
 html[data-theme="light"][data-mono="1"] .xicon.on{color:var(--ink); border-color:var(--ink)}
 html[data-theme="light"][data-mono="1"] .fab-core{
   background:radial-gradient(circle at 36% 30%,#4A4844,#1A1917 62%,#000);
@@ -3940,7 +3777,6 @@ html[data-theme="light"][data-mono="1"] .fab-core{
 }
 html[data-theme="light"][data-mono="1"] .badge-bot{background:#1A1917; color:#FFFFFF}
 /* no yellow glow left in light: send button, big buttons */
-html[data-theme="light"][data-mono="1"] .replysend.live{box-shadow:0 4px 14px rgba(0,0,0,.22)}
 html[data-theme="light"][data-mono="1"] .bigbtn{box-shadow:0 6px 18px rgba(0,0,0,.18)}
 
 html[data-theme="dark"][data-mono="1"]{
@@ -3958,8 +3794,6 @@ html[data-theme="dark"][data-mono="1"] .fab-core{
 html[data-theme="dark"][data-mono="1"] .badge-bot{background:#F3EFE6; color:#0B0B0B}
 html[data-theme="dark"][data-mono="1"] .navbtn .bdg.soft{box-shadow:0 0 0 2.5px var(--nav-ring)}
 html[data-theme="dark"][data-mono="1"] .segdot{box-shadow:none}
-html[data-theme="dark"][data-mono="1"] .replysend{background:rgba(255,255,255,.10)}
-html[data-theme="dark"][data-mono="1"] .replysend.live{box-shadow:0 4px 14px rgba(0,0,0,.5)}
 html[data-theme="dark"][data-mono="1"] .bigbtn{box-shadow:0 6px 18px rgba(0,0,0,.45)}
 html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:var(--ink)}
 
@@ -4024,7 +3858,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.6';
+const APP_VER='14.7';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4050,7 +3884,7 @@ function pushConfigured(){
 const CLOUD={
   enabled:false, client:null, userId:null, channel:null,
   reloading:false, reloadAgain:false, reloadAgainApplyPosts:false, reloadTimer:null, feedDirty:false,
-  remoteUserIds:new Set(), profileReplyLoads:new Map(),
+  remoteUserIds:new Set(),
   /* Keep hydrated media URLs stable across realtime reloads.
      This avoids requesting a fresh signed URL for every old DM image each time one message changes. */
   mediaUrlCache:new Map(),
@@ -4109,11 +3943,6 @@ function hideAppLoader(minVisible=140){
   const wait=layer.classList.contains('on')
     ? Math.max(0,minVisible-(Date.now()-APP_LOADER_SHOWN_AT)) : 0;
   setTimeout(()=>{ if(layer.isConnected) layer.classList.remove('on'); },wait);
-}
-async function withAppLoader(work,text='通信しています',delay=140){
-  showAppLoader(text,delay);
-  try{ return await work(); }
-  finally{ hideAppLoader(); }
 }
 function extFor(blob,name,kind){
   const m=(name||'').match(/\.([a-z0-9]{1,8})$/i); if(m) return m[1].toLowerCase();
@@ -4720,78 +4549,6 @@ async function cloudInit(){
   }
 }
 async function cloudRows(promise){ const r=await promise; if(r.error) throw r.error; return r.data||[]; }
-
-
-/* Load a profile's replies by author, not by the Home timeline window.
-   replies already has author_id + an author index in Supabase, so no schema change is needed. */
-async function cloudFetchProfileReplies(uid){
-  if(!CLOUD.enabled || !cloudUserKeyIsReal(uid)) return profileReplies(uid);
-  const authorId=cloudKey(uid), sb=CLOUD.client, me=CLOUD.userId;
-  const token=(CLOUD.profileReplyLoads.get(uid)||0)+1;
-  CLOUD.profileReplyLoads.set(uid,token);
-
-  const rq=await sb.from('replies').select('*',{count:'exact'}).eq('author_id',authorId)
-    .order('created_at',{ascending:false}).limit(200);
-  if(rq.error) throw rq.error;
-  if(CLOUD.profileReplyLoads.get(uid)!==token) return profileReplies(uid);
-
-  const authored=rq.data||[];
-  if(S.users[uid]) S.users[uid].replies=typeof rq.count==='number'?rq.count:authored.length;
-  const postIds=[...new Set(authored.map(r=>r.post_id).filter(Boolean))];
-  if(!postIds.length) return [];
-
-  const [parents,allReps,postLikes]=await Promise.all([
-    cloudRows(sb.from('posts').select('*').in('id',postIds)),
-    cloudRows(sb.from('replies').select('*').in('post_id',postIds).order('created_at',{ascending:true}).limit(1000)),
-    cloudRows(sb.from('post_likes').select('*').in('post_id',postIds))
-  ]);
-  const allReplyIds=allReps.map(r=>r.id);
-  const replyLikes=allReplyIds.length
-    ? await cloudRows(sb.from('reply_likes').select('*').in('reply_id',allReplyIds)) : [];
-
-  const likesByPost=new Map(), myPostLikes=new Set();
-  postLikes.forEach(x=>{
-    likesByPost.set(x.post_id,(likesByPost.get(x.post_id)||0)+1);
-    if(x.user_id===me) myPostLikes.add(x.post_id);
-  });
-  const likesByReply=new Map(), myReplyLikes=new Set();
-  replyLikes.forEach(x=>{
-    likesByReply.set(x.reply_id,(likesByReply.get(x.reply_id)||0)+1);
-    if(x.user_id===me) myReplyLikes.add(x.reply_id);
-  });
-
-  const repsByPost=new Map();
-  for(const row of allReps){
-    const rr={id:row.id,u:localKey(row.author_id),t:row.body||'',to:row.reply_to?localKey(row.reply_to):null,
-      media:await cloudHydrateMedia(row.media),ts:new Date(row.created_at).getTime(),
-      likes:likesByReply.get(row.id)||0,liked:myReplyLikes.has(row.id),cloud:true};
-    if(!repsByPost.has(row.post_id)) repsByPost.set(row.post_id,[]);
-    repsByPost.get(row.post_id).push(rr);
-  }
-
-  await attachMediaLists('reply', [...repsByPost.values()].flat(), r=>r.id);
-
-  const freshOnes=[];
-  for(const row of parents){
-    const rep=repsByPost.get(row.id)||[];
-    const fresh={id:row.id,u:localKey(row.author_id),t:row.body||'',tag:row.tag||'hitorigoto',filtered:!!row.filtered,audience:(['followers','friends'].includes(row.audience)?row.audience:''),
-      media:await cloudHydrateMedia(row.media),ts:new Date(row.created_at).getTime(),
-      likes:likesByPost.get(row.id)||0,replies:rep.length,liked:myPostLikes.has(row.id),
-      req:isPostRequested(row.id),rep,arch:!!row.archived,cloud:true};
-    freshOnes.push(fresh);
-    const existing=S.posts.find(p=>p.id===row.id);
-    if(existing){
-      const profileOnly=!!existing.profileOnly;
-      Object.assign(existing,fresh);
-      if(profileOnly) existing.profileOnly=true;
-    }else{
-      fresh.profileOnly=true;   /* usable in profile/detail, but never injected into Home */
-      S.posts.push(fresh);
-    }
-  }
-  await attachMediaLists('post', freshOnes.map(f=>S.posts.find(p=>p.id===f.id)||f), p=>p.id);
-  return profileReplies(uid);
-}
 
 
 /* 投稿詳細の返信欄だけを手動更新する。
@@ -5805,17 +5562,13 @@ function ago(ts){
   const md=(d.getMonth()+1)+'月'+d.getDate()+'日';
   return d.getFullYear()===now.getFullYear() ? md : d.getFullYear()+'年'+md;
 }
-function clock(ts){const d=new Date(ts);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
 const MIN=60000, HOUR=3600000;
 
-/* ---------- tags ---------- */
-const TAGS = {
-  hitorigoto:{label:'ひとりごと', cls:'tag-hitorigoto'},
-  zatsudan  :{label:'雑談',       cls:'tag-zatsudan'},
-  soudan    :{label:'相談',       cls:'tag-soudan'},
-  shumi     :{label:'趣味',       cls:'tag-shumi'},
-  shitsumon :{label:'質問',       cls:'tag-shitsumon'}
-};
+/* ---------- tags ----------
+   Posts no longer offer a category; every new post is saved as 'hitorigoto'.
+   The keys still mirror the posts.tag CHECK constraint and key the per-tag
+   post cooldown in S.postCooldowns. */
+const TAGS = new Set(['hitorigoto','zatsudan','soudan','shumi','shitsumon']);
 
 /* ---------- state ---------- */
 /* a brand-new account: no handle chosen yet, colour drawn at random */
@@ -5914,7 +5667,7 @@ function loadPrefs(){
     if(p.postCooldowns && typeof p.postCooldowns==='object'){
       S.postCooldowns={};
       for(const [k,v] of Object.entries(p.postCooldowns)){
-        if(TAGS[k] && Number.isFinite(Number(v))) S.postCooldowns[k]=Number(v);
+        if(TAGS.has(k) && Number.isFinite(Number(v))) S.postCooldowns[k]=Number(v);
       }
     }
     if(Array.isArray(p.requestedPosts)) S.requestedPosts=[...new Set(p.requestedPosts.filter(x=>typeof x==='string'))];
@@ -6492,10 +6245,8 @@ function moveNavInd(animate=true){
 }
 
 function visibleNotes(kind){ return (S.notes[kind]||[]).filter(n=>!S.muted.includes(n.u)); }
-function allNotes(){ return [...visibleNotes('like'), ...visibleNotes('reply')]; }
 function unseenIn(kind){ return visibleNotes(kind).filter(n=>!S.noteSeen.has(n.id)).length; }
 function unseenNotes(){ return unseenIn('like')+unseenIn('reply'); }
-function markNotesSeen(){ const list=allNotes(); list.forEach(n=>S.noteSeen.add(n.id)); cloudMarkNotesRead(list.map(n=>n.id)); }
 
 /* ids highlighted for this visit — captured before the tab is marked read,
    so the new arrivals stay visible while the counter already drops */
@@ -6815,21 +6566,6 @@ function onPostClick(e){
      play/expand buttons falls through to the chrome-toggle check below instead. */
   if(e.target.closest('.media video:not([data-feed-video])')){ e.stopPropagation(); return; }
 
-  const rm=e.target.closest('[data-repmore]');
-  if(rm){ e.stopPropagation(); openReplyMenu(rm.dataset.repmore, ()=>refreshInPlace()); return; }
-  const rlk=e.target.closest('[data-replike-card]');
-  if(rlk){
-    e.stopPropagation();
-    const r=findReply(rlk.dataset['replikeCard']); if(!r) return;
-    r.liked=!r.liked; r.likes+=r.liked?1:-1;
-    cloudSetReplyLike(r).catch(er=>cloudErr('reply like',er));
-    haptic(r.liked?11:5);
-    rlk.classList.toggle('liked',r.liked);
-    rlk.querySelector('.num').textContent=r.likes;
-    if(r.liked){ rlk.classList.remove('pop'); void rlk.offsetWidth; rlk.classList.add('pop');
-      setTimeout(()=>rlk.classList.remove('pop'),700); }
-    return;
-  }
   /* A sideways flick through a media strip ends with the finger still inside
      the card. Without this the gesture opens the post instead of just moving
      the pictures — which reads as "the strip does not scroll". */
@@ -7152,7 +6888,6 @@ function renderMe(){
       wireFeedMediaStability(box);   /* video thumbnails (first frame + cached JPEG) */
     }
     box.onclick=onPostClick;
-  wireCarousels(document);
     wireCarousels(document);
     wireFeedMediaStability(box);
   }
@@ -7285,44 +7020,6 @@ function miniPost(p){
   /* Profile posts use the exact same card markup as the home feed.
      Only remove the entrance stagger so profile contents appear immediately. */
   return postCard(p,{feedStable:true,noVideoAdornment:true}).replace('class="card tap stagger"','class="card tap"');
-}
-
-
-/* every reply written by a profile, newest first, with the parent post */
-function profileReplies(uid){
-  const out=[];
-  S.posts.forEach(p=>{
-    if(S.blocked.includes(p.u) || !S.users[p.u]) return;
-    (p.rep||[]).forEach((r,i)=>{
-      if(r.u!==uid || S.blocked.includes(r.u) || !S.users[r.u]) return;
-      out.push({r, i, post:p});
-    });
-  });
-  return out.sort((a,b)=>b.r.ts-a.r.ts);
-}
-function myReplies(){ return profileReplies('me'); }
-
-/* a reply rendered as a card on any profile */
-function replyCard(entry,uid='me'){
-  const {r, post}=entry;
-  const author=S.users[uid]||{id:uid,name:'退会したユーザー',gender:'secret'};
-  const pu=S.users[post.u]||{name:'退会したユーザー'};
-  return `<article class="card tap" data-openpost="${post.id}">
-    <div class="mini-head">
-      <button data-user="${uid}" style="display:contents">${uav(uid,40)}</button>
-      <div class="mini-who"><b>${esc(author.name)}</b>${genderTag(author)}</div>
-      <span class="p-time" data-ts="${r.ts}">${ago(r.ts)}</span>
-      <button class="p-more" data-repmore="${post.id}:${entry.i}" aria-label="その他">${I.dots}</button>
-    </div>
-    <p class="reply-src">${I.reply}<span>${esc(honor(pu.name))}の投稿への返信</span></p>
-    ${r.t?`<p class="p-body">${r.to&&S.users[r.to]?`<span class="mention">@${esc(S.users[r.to].handle)}</span> `:''}${esc(r.t)}</p>`:''}
-    ${mediaGroupHTML(mediaListOf(r),{owner:r.u})}
-    <div class="p-foot">
-      <button class="act${r.liked?' liked':''}" data-replike-card="${post.id}:${entry.i}">
-        <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span><span class="num">${r.likes}</span>
-      </button>
-    </div>
-  </article>`;
 }
 
 /* =========================================================
@@ -7591,16 +7288,6 @@ function pushProfile(uid){
     const more=$('#profMore',s);
     if(more) more.onclick=()=>openProfileMenu(uid,paint);
 
-    const loadReplies=async()=>{
-      if(!CLOUD.enabled || profTab!=='replies') return;
-      try{
-        await cloudFetchProfileReplies(uid);
-        if(!body.isConnected || profTab!=='replies') return;
-        const small=$('#pfTabs [data-ut="replies"] small',body);
-        if(small && S.users[uid]) small.textContent=S.users[uid].replies||0;
-        paintList();
-      }catch(e){ cloudErr('profile replies',e); }
-    };
     $$('#pfTabs .utab',body).forEach(b=>b.addEventListener('click',()=>{
       if(profTab===b.dataset.ut) return;
       haptic(6); profTab=b.dataset.ut;
@@ -7624,8 +7311,7 @@ function pushProfile(uid){
       box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>公開されると、ここに並びます</p></div>`;
       box.onclick=onPostClick;
-  wireCarousels(document);
-    wireCarousels(document);
+      wireCarousels(document);
       wireFeedMediaStability(box);
     }
   };
@@ -8494,7 +8180,6 @@ function findReplyPair(ref){
   const r=(p.rep||[])[+idx]; if(!r) return null;
   return {p, r, i:+idx};
 }
-function findReply(ref){ const f=findReplyPair(ref); return f && f.r; }
 
 /* the same menu a post gets, adapted to a reply */
 function openReplyMenu(ref, after){
@@ -8696,13 +8381,6 @@ function notificationSupported(){
 }
 function notificationPermission(){
   return notificationSupported() ? Notification.permission : 'unsupported';
-}
-function notificationPermissionLabel(){
-  const p=notificationPermission();
-  if(p==='granted') return 'オン';
-  if(p==='denied') return '端末設定でオフ';
-  if(p==='unsupported') return 'この端末では利用できません';
-  return 'オフ';
 }
 async function ensureIrohaServiceWorker(){
   if(!('serviceWorker' in navigator)) return null;
@@ -10313,7 +9991,6 @@ function rememberDmMediaGeometryFromElement(m,mediaEl){
    own aspect ratio, so the strip reads as a row of pictures rather than a
    slideshow. It runs past the right edge and is dragged sideways. */
 const MEDIA_STRIP_H=240;
-const MEDIA_STRIP_GAP=8;
 function xFeedStripHeight(){
   /* X reference: media height is roughly 55% of the phone viewport width,
      capped so larger phones do not turn the feed into a gallery wall. */
@@ -11883,16 +11560,6 @@ function openRecorder(done){
   }
 }
 
-
-/* the "会話できる相手" setting, applied to incoming requests */
-function canRequestMe(uid){
-  if(S.blocked.includes(uid)) return false;
-  if(S.who==='all') return true;
-  if(S.who==='fav') return !!(S.users[uid] && S.users[uid].fav);
-  /* 'replied' — only people whose posts I have replied to */
-  return S.posts.some(p=>p.u===uid && (p.rep||[]).some(r=>r.u==='me'));
-}
-
 /* image and video in a DM only require that the other user has favourited me */
 function favoredBy(uid){
   const u=S.users[uid];
@@ -12421,7 +12088,6 @@ function openCompose(){
       audience};   /* '' = everyone, 'followers' = my followers only, 'friends' = mutual follows only */
     setMediaList(post, atts);
     S.posts.unshift(post);
-    const newId=post.id;
     const statusBar=showPostUploadStatus(post);
 
     /* Instagram-style UX: the composer is done immediately.
@@ -12443,7 +12109,6 @@ function openCompose(){
         else if(!live) S.posts.unshift(post);
         quiet(()=>refreshInPlace('posts'));
         finishPostUploadStatus(statusBar,true);
-        const hidden = S.tab==='home' && !visiblePosts().some(x=>x.id===newId);
       }catch(e){
         post.pending=false; post.failed=true;
         rollbackCategoryCooldown(tag,cooldownStamp);
