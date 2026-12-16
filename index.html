@@ -3858,7 +3858,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.7';
+const APP_VER='14.8';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4885,6 +4885,9 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     }
     const hiddenCachedPosts=S.posts.some(p=>p.cloud && p.u!=='me' && !S.users[p.u]);
     if(!initial && beforeSig!==cloudViewSignature()) cloudRefreshUI(applyPosts || blockListChanged || muteListChanged || hiddenCachedPosts);
+    /* Background reloads (Realtime / 30 s poll / push) keep the Home snapshot as is,
+       but an open post-detail screen fetches its own replies again. */
+    $$('.screen[data-post]').forEach(sc=>sc._syncReplies?.());
   }catch(e){ cloudErr('reload',e); }
   finally{
     CLOUD.reloading=false;
@@ -7995,8 +7998,30 @@ function openReplyFromProfilePost(pid){
 const MUTED_REPLY_EXPANDED=new Set();
 function mutedReplyKey(pid,r,i){ return `${pid}:${r?.id||i}`; }
 
+/* A reply is addressed by its id, never by its position in p.rep: the list can be
+   replaced by a reload between painting and tapping. Offline demo/seed replies have
+   no id, so they get a stable in-memory key instead. */
+const LOCAL_REPLY_KEYS=new WeakMap();
+let LOCAL_REPLY_SEQ=0;
+function replyKey(r){
+  if(r?.id) return String(r.id);
+  let k=LOCAL_REPLY_KEYS.get(r);
+  if(!k){ k='local-'+(++LOCAL_REPLY_SEQ); LOCAL_REPLY_KEYS.set(r,k); }
+  return k;
+}
+/* replies whose server delete is still in flight: a reload that read them
+   before the delete landed must not bring them back */
+const REPLY_DELETING=new Set();
+function dropDeletingReplies(p){
+  if(!REPLY_DELETING.size || !p?.rep) return;
+  const kept=p.rep.filter(r=>!(r.id && REPLY_DELETING.has(r.id)));
+  if(kept.length!==p.rep.length){ p.rep=kept; p.replies=kept.length; }
+}
+
 function pushPostDetail(pid){
-  const p=S.posts.find(x=>x.id===pid); if(!p) return;
+  let p=S.posts.find(x=>x.id===pid); if(!p) return;
+  /* S.posts objects get replaced by reloads; always work on the current one */
+  const livePost=()=>{ const q=S.posts.find(x=>x.id===pid); if(q) p=q; return p; };
   const u=S.users[p.u], me=S.users.me;
 
   const s=el(`<section class="screen" data-post="${p.id}" data-owner="${p.u}">
@@ -8059,6 +8084,7 @@ function pushPostDetail(pid){
   /* like — kept in sync with the feed card */
   const likeBtn=$('#pdLike',s);
   likeBtn.onclick=()=>{
+    livePost();
     p.liked=!p.liked; p.likes+=p.liked?1:-1;
     cloudSetPostLike(p).catch(e=>cloudErr('like',e));
     haptic(p.liked?12:5);
@@ -8070,26 +8096,67 @@ function pushPostDetail(pid){
   };
 
   const list=$('#repList',s);
+  let paintedSig='';
+  const replySig=()=>JSON.stringify([
+    (p.rep||[]).map(r=>[replyKey(r),r.u,r.t,r.to||'',r.ts,r.likes,!!r.liked,mediaListOf(r).length]),
+    S.blocked, S.muted
+  ]);
+  /* repaint the reply list and every counter that shows this post's reply count */
+  function refreshRepliesView(fresh){
+    livePost();
+    paintReplies(fresh);
+    const repNum=$('#pdRepCount',s)?.querySelector('.num');
+    if(repNum) repNum.textContent=p.replies+'件の返信';
+    syncCard(p);
+  }
   paintReplies();
+
+  /* Fetch this post's replies from the server: on open, on pull-to-refresh and on
+     every background reload (Realtime / 30 s poll / push), via s._syncReplies.
+     The list is only repainted when something actually changed. */
+  let syncRun=null, syncAgain=false, syncForce=false;
+  function syncRepliesFromServer(force=false){
+    if(!CLOUD.enabled) return Promise.resolve();
+    if(force) syncForce=true;
+    /* one fetch at a time; a request made meanwhile runs once more afterwards */
+    if(syncRun){ syncAgain=true; return syncRun; }
+    syncRun=(async()=>{
+      try{
+        do{
+          syncAgain=false;
+          const cur=livePost();
+          await cloudRefreshPostReplies(cur);
+          /* a reload may have replaced the post object while we were waiting */
+          const now=livePost();
+          if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; }
+          dropDeletingReplies(now);
+          if(!s.isConnected) return;
+          if(syncForce || replySig()!==paintedSig){ syncForce=false; refreshRepliesView(); }
+        }while(syncAgain && s.isConnected);
+      }finally{ syncRun=null; }
+    })();
+    return syncRun;
+  }
+  s._syncReplies=()=>syncRepliesFromServer().catch(e=>console.warn('[iroha cloud] post detail replies',e));
+  s._syncReplies();
 
   /* 投稿詳細の返信欄も、ほかの画面と同じ下方向の引っ張り更新に対応。 */
   const detailScroller=s.querySelector('.js-scroll');
   attachPTR(detailScroller,s,async()=>{
     if(CLOUD.enabled){
-      await cloudRefreshPostReplies(p);
+      await syncRepliesFromServer(true);
     }else{
       demoStep(true);
+      if(!s.isConnected) return;
+      refreshRepliesView();
     }
-    if(!s.isConnected) return;
-    paintReplies();
-    const repNum=$('#pdRepCount',s)?.querySelector('.num');
-    if(repNum) repNum.textContent=p.replies+'件の返信';
-    syncCard(p);
   });
 
   /* composer — same mechanics as the DM bar */
-  const openReply=(toReply=null)=>openReplyCompose(p, toReply, r=>{
-    p.rep.push(r);
+  const openReply=(toReply=null)=>openReplyCompose(livePost(), toReply, r=>{
+    livePost();
+    /* a background sync may already have fetched this reply from the server */
+    if(!p.rep.some(x=>x.id===r.id)) p.rep.push(r);
     p.replies=p.rep.length;
     paintReplies(true);
     $('#pdRepCount',s).querySelector('.num').textContent=p.replies+'件の返信';
@@ -8103,6 +8170,8 @@ function pushPostDetail(pid){
   const setTarget=rep=>openReply(rep);
 
   function paintReplies(fresh){
+    livePost();
+    paintedSig=replySig();
     const visibleRepEntries=(p.rep||[])
       .map((r,i)=>({r,i}))
       .filter(({r})=>!S.blocked.includes(r.u) && !!S.users[r.u]);
@@ -8111,19 +8180,19 @@ function pushPostDetail(pid){
       return;
     }
     list.innerHTML=visibleRepEntries.map(({r,i},visibleIndex)=>{
-      const ru=S.users[r.u];
+      const ru=S.users[r.u], rk=escAttr(replyKey(r));
       const replyHtml=`<div class="rep${fresh&&visibleIndex===visibleRepEntries.length-1?' fresh':''}" data-rep="${i}">
         <button data-user="${r.u}" style="display:contents">${uav(r.u,36,r.av)}</button>
         <div class="rep-main">
           <div class="rep-line"><b>${esc(ru.name)}</b>${genderTag(ru)}
             <span>@${esc(ru.handle)}</span><span class="dot-sep"></span>
             <span data-ts="${r.ts}">${ago(r.ts)}</span>
-            <button class="p-more" data-repmore="${p.id}:${i}" aria-label="その他">${I.dots}</button></div>
+            <button class="p-more" data-repmore="${rk}" aria-label="その他">${I.dots}</button></div>
           ${r.t?`<p class="rep-body">${r.to&&S.users[r.to]?`<span class="mention">@${esc(S.users[r.to].handle)}</span> `:''}${esc(r.t)}</p>`:''}
           ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true,inlineVideo:true})}
           <div class="rep-foot">
-            <button class="act" data-repreply="${i}">${I.reply}<span class="num">返信</span></button>
-            <button class="act${r.liked?' liked':''}" data-replike="${i}">
+            <button class="act" data-repreply="${rk}">${I.reply}<span class="num">返信</span></button>
+            <button class="act${r.liked?' liked':''}" data-replike="${rk}">
               <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span><span class="num">${r.likes}</span>
             </button>
           </div>
@@ -8132,7 +8201,7 @@ function pushPostDetail(pid){
       if(!S.muted.includes(r.u)) return replyHtml;
       const key=mutedReplyKey(p.id,r,i), expanded=MUTED_REPLY_EXPANDED.has(key);
       return `<div class="muted-reply-shell${expanded?' open':''}">
-        <button class="muted-reply-toggle" data-mutedreply="${i}" aria-expanded="${expanded?'true':'false'}">
+        <button class="muted-reply-toggle" data-mutedreply="${rk}" aria-expanded="${expanded?'true':'false'}">
           <span>ミュート中のユーザーからの返信です</span>
           <span class="muted-reply-chev">${I.chev}</span>
         </button>
@@ -8146,19 +8215,21 @@ function pushPostDetail(pid){
       const fvBox=e.target.closest('.media');
       if(e.target.closest('[data-feed-video-play],[data-feed-video-expand],[data-feed-video-mute]') ||
          (fvBox && fvBox.querySelector('video[data-feed-video]'))){ onPostClick(e); return; }
+      /* look replies up by key in the current post, never by painted position */
+      const findRep=k=>(livePost().rep||[]).find(x=>replyKey(x)===k);
       const mt=e.target.closest('[data-mutedreply]');
       if(mt){
-        const i=+mt.dataset.mutedreply, r=p.rep[i]; if(!r) return;
-        const key=mutedReplyKey(p.id,r,i);
+        const r=findRep(mt.dataset.mutedreply); if(!r) return;
+        const key=mutedReplyKey(p.id,r,p.rep.indexOf(r));
         if(MUTED_REPLY_EXPANDED.has(key)) MUTED_REPLY_EXPANDED.delete(key); else MUTED_REPLY_EXPANDED.add(key);
         haptic(5); paintReplies(); return;
       }
       const rm=e.target.closest('[data-repmore]');
-      if(rm){ e.stopPropagation(); openReplyMenu(rm.dataset.repmore, ()=>paintReplies()); return; }
+      if(rm){ e.stopPropagation(); openReplyMenu(`${pid}:${rm.dataset.repmore}`, ()=>refreshRepliesView()); return; }
       const rr=e.target.closest('[data-repreply]');
-      if(rr){ haptic(6); setTarget(p.rep[+rr.dataset.repreply]); return; }
+      if(rr){ const r=findRep(rr.dataset.repreply); if(!r) return; haptic(6); setTarget(r); return; }
       const lk=e.target.closest('[data-replike]'); if(!lk) return;
-      const r=p.rep[+lk.dataset.replike];
+      const r=findRep(lk.dataset.replike); if(!r) return;
       r.liked=!r.liked; r.likes+=r.liked?1:-1;
       cloudSetReplyLike(r).catch(e=>cloudErr('reply like',e));
       haptic(r.liked?11:5);
@@ -8173,28 +8244,55 @@ function pushPostDetail(pid){
 }
 
 
-/* "post:index" → the reply object, plus its post */
+/* "post:replyKey" → the reply object, plus its current post (looked up by key, not position) */
 function findReplyPair(ref){
-  const [pid,idx]=String(ref).split(':');
+  const s=String(ref), cut=s.indexOf(':'); if(cut<0) return null;
+  const pid=s.slice(0,cut), key=s.slice(cut+1);
   const p=S.posts.find(x=>x.id===pid); if(!p) return null;
-  const r=(p.rep||[])[+idx]; if(!r) return null;
-  return {p, r, i:+idx};
+  const i=(p.rep||[]).findIndex(x=>replyKey(x)===key); if(i<0) return null;
+  return {p, r:p.rep[i], i};
 }
 
 /* the same menu a post gets, adapted to a reply */
 function openReplyMenu(ref, after){
   const f=findReplyPair(ref); if(!f) return;
-  const {p, r, i}=f;
+  const {r}=f;
   haptic(6);
   const u=S.users[r.u]||{name:'このユーザー'};
   const items=[{t:'この返信をシェア', fn:()=>toast('リンクをコピーしました')}];
   if(r.u==='me'){
     items.push(
-      {t:'返信を削除', danger:true, fn:()=>{
+      {t:'返信を削除', danger:true, fn:async()=>{
+        /* resolve again: a reload may have replaced the post while the menu was open */
+        const cur=findReplyPair(ref); if(!cur) return;
+        const {p, r:gone, i}=cur;
         p.rep.splice(i,1); p.replies=p.rep.length;
-        cloudDeleteReply(r).catch(e=>cloudErr('delete reply',e));
         haptic(12); syncCard(p); after&&after(); refreshInPlace();
+        if(!(CLOUD.enabled && gone.cloud && gone.id)){ toast('返信を削除しました'); return; }
+
+        REPLY_DELETING.add(gone.id);
+        let ok=true;
+        try{ await cloudDeleteReply(gone); }
+        catch(e){ ok=false; cloudErr('delete reply',e); }
+        finally{ REPLY_DELETING.delete(gone.id); }
+
+        const live=S.posts.find(x=>x.id===p.id)||p;
+        if(!live.rep) live.rep=[];
+        if(!ok){
+          /* the server still has it: put it back where it was in time order */
+          if(!live.rep.some(x=>x.id===gone.id)){
+            const at=live.rep.findIndex(x=>(x.ts||0)>(gone.ts||0));
+            if(at<0) live.rep.push(gone); else live.rep.splice(at,0,gone);
+          }
+          live.replies=live.rep.length;
+          syncCard(live); after&&after(); refreshInPlace();
+          return;
+        }
         toast('返信を削除しました');
+        /* reload from the server so the list matches what was really stored */
+        try{ await cloudRefreshPostReplies(live); }
+        catch(e){ console.warn('[iroha cloud] reload replies after delete',e); }
+        syncCard(live); after&&after(); refreshInPlace();
       }}
     );
   }else{
