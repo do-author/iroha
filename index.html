@@ -3941,7 +3941,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='13.0';
+const APP_VER='13.1';
 
 
 /* =========================================================
@@ -12647,6 +12647,8 @@ async function refreshFeed(){
 async function refreshNotes(){
   if(CLOUD.enabled){
     await cloudReloadAll(false,false);
+    /* what I already looked at stops being 新着; only what arrived since is marked new (and then read) */
+    if(S.tab==='bell'){ openNoteSegment(noteSeg); renderNotes(); }
   }else{
     const who=activeDemos();
     if(who.length && myPosts().length && Math.random()<0.7){
