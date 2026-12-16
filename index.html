@@ -3941,7 +3941,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.10';
+const APP_VER='13.0';
 
 
 /* =========================================================
@@ -7418,8 +7418,8 @@ function pushProfile(uid){
         ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
         ${isBlocked?'':followCountsHTML(u)}
         ${isBlocked||isMe?'':`<div class="xprof-actions">
-          <button class="obtn" id="dmBtn">メッセージ</button>
           <button class="obtn follow-btn${u.following?' on':''}" id="followBtn">${u.following?'フォロー中':'フォローする'}</button>
+          <button class="obtn" id="dmBtn">メッセージ</button>
         </div>`}
       </div>
       <div class="utabs" id="pfTabs">
