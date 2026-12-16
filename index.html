@@ -19,6 +19,7 @@ try{
     else if(p.theme==='dark') t='dark';
   }
   document.documentElement.dataset.theme=t;
+  document.documentElement.dataset.mono = (p && p.mono===false) || t==='night' ? '0' : '1';
   document.querySelector('meta[name="theme-color"]').content =
     t==='dark' ? '#0B0B0B' : t==='light' ? '#FFFFFF' : '#151225';
 }catch(_){}
@@ -3917,6 +3918,50 @@ html[data-theme="night"] body,
 }
 .xprof-screen.xprof-solid > .navbar .iconbtn{background:transparent !important; color:var(--ink) !important}
 .xprof-screen .js-scroll{padding-top:0 !important}
+
+/* search box: no yellow ring on focus (light / dark; night has its own style) */
+html:not([data-theme="night"]) .searchbar:focus-within{box-shadow:none}
+
+/* ---------- 白黒化 (setting, light / dark only): black & white instead of yellow ---------- */
+html[data-theme="light"][data-mono="1"]{
+  --accent:#1A1917;
+  --accent-deep:#000000;
+  --accent-ink:#FFFFFF;
+  --nav-pill-ink:#FFFFFF;
+  --fresh-wash:rgba(26,25,23,.045);
+}
+html[data-theme="light"][data-mono="1"] .navbtn .bdg.soft{box-shadow:0 0 0 2.5px var(--nav-ring)}
+html[data-theme="light"][data-mono="1"] .segdot{box-shadow:none}
+html[data-theme="light"][data-mono="1"] .replysend{background:rgba(26,25,23,.08)}
+html[data-theme="light"][data-mono="1"] .xicon.on{color:var(--ink); border-color:var(--ink)}
+html[data-theme="light"][data-mono="1"] .fab-core{
+  background:radial-gradient(circle at 36% 30%,#4A4844,#1A1917 62%,#000);
+  color:#FFFFFF; box-shadow:0 6px 18px rgba(0,0,0,.28);
+}
+html[data-theme="light"][data-mono="1"] .badge-bot{background:#1A1917; color:#FFFFFF}
+/* no yellow glow left in light: send button, big buttons */
+html[data-theme="light"][data-mono="1"] .replysend.live{box-shadow:0 4px 14px rgba(0,0,0,.22)}
+html[data-theme="light"][data-mono="1"] .bigbtn{box-shadow:0 6px 18px rgba(0,0,0,.18)}
+
+html[data-theme="dark"][data-mono="1"]{
+  --accent:#F3EFE6;
+  --accent-deep:#FFFFFF;
+  --accent-ink:#0B0B0B;
+  --nav-pill-ink:#0B0B0B;
+  --glow:none;
+  --fresh-wash:rgba(255,255,255,.04);
+}
+html[data-theme="dark"][data-mono="1"] .fab-core{
+  background:radial-gradient(circle at 36% 30%,#FFFFFF,#EDEAE3 62%,#CFCBC2);
+  color:#0B0B0B; box-shadow:0 6px 18px rgba(0,0,0,.5);
+}
+html[data-theme="dark"][data-mono="1"] .badge-bot{background:#F3EFE6; color:#0B0B0B}
+html[data-theme="dark"][data-mono="1"] .navbtn .bdg.soft{box-shadow:0 0 0 2.5px var(--nav-ring)}
+html[data-theme="dark"][data-mono="1"] .segdot{box-shadow:none}
+html[data-theme="dark"][data-mono="1"] .replysend{background:rgba(255,255,255,.10)}
+html[data-theme="dark"][data-mono="1"] .replysend.live{box-shadow:0 4px 14px rgba(0,0,0,.5)}
+html[data-theme="dark"][data-mono="1"] .bigbtn{box-shadow:0 6px 18px rgba(0,0,0,.45)}
+html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:var(--ink)}
 </style>
 </head>
 <body>
@@ -3941,7 +3986,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='13.2';
+const APP_VER='14.0';
 
 
 /* =========================================================
@@ -5751,6 +5796,7 @@ const FRESH_AV = pickFreshAvatar();
 const now = Date.now();
 const S = {
   theme:'night',
+  mono:true,
   tab:'home',
   filter:'new',
   mediaFilter:'',
@@ -5806,6 +5852,7 @@ function loadPrefs(){
   try{
     const p=JSON.parse(localStorage.getItem(PREF_KEY)||'null');
     if(!p || typeof p!=='object') return;
+    S.mono = p.mono!==false;   /* default: 白黒化 on */
     if(['night','light','dark'].includes(p.themeChoiceV2)) S.theme=p.themeChoiceV2;
     else if(p.theme==='dark') S.theme='dark';
     else S.theme='night';
@@ -5839,7 +5886,7 @@ function loadPrefs(){
 function savePrefs(){
   try{
     localStorage.setItem(PREF_KEY,JSON.stringify({
-      theme:S.theme, themeChoiceV2:S.theme, filter:S.filter, mediaFilter:S.mediaFilter||'', media:S.media,
+      theme:S.theme, themeChoiceV2:S.theme, mono:S.mono!==false, filter:S.filter, mediaFilter:S.mediaFilter||'', media:S.media,
       quiet:S.quiet, quietUntil:S.quietUntil, notifyWanted:S.notifyWanted,
       notifyDM:S.notifyDM, notifyActivity:S.notifyActivity, who:S.who,
       dmDefaultAllMigrated:true,
@@ -5955,10 +6002,15 @@ const THEME_OPTS={
   dark:{label:'ダーク', sub:'黒を基調とした表示', icon:()=>I.moon, color:'#0B0B0B'}
 };
 function themeOpt(t){ return THEME_OPTS[t]||THEME_OPTS.night; }
+function applyMono(){
+  /* 白黒化 only means something for light / dark; night keeps its own palette */
+  document.documentElement.dataset.mono = (S.mono && S.theme!=='night') ? '1' : '0';
+}
 function setTheme(t, animate=true){
   if(!THEME_OPTS[t]) t='night';
   S.theme=t;
   document.documentElement.dataset.theme=t;
+  applyMono();
   const meta=document.querySelector('meta[name=theme-color]');
   if(meta) meta.content=themeOpt(t).color;
   savePrefs();
@@ -9133,7 +9185,20 @@ function pushThemeChooser(){
         <div class="gt"><b>ダーク</b><span>黒を基調とした表示</span></div>
         <span class="radio${S.theme==='dark'?' on':''}"></span>
       </button>
+    </div></div>
+    <div class="group" id="monoGroup"${S.theme==='night'?' hidden':''}><div class="gcard">
+      <button class="gitem" id="monoItem">
+        <span class="gi">${I.sun}</span>
+        <div class="gt"><b>白黒化</b><span>黄色がなくなり、白黒表示になります（ライト・ダーク）</span></div>
+        <span class="sw${S.mono!==false?' on':''}" id="monoSw"></span>
+      </button>
     </div></div>`;
+  $('#monoItem',body).addEventListener('click',()=>{
+    haptic(8);
+    S.mono = !(S.mono!==false);
+    $('#monoSw',body).classList.toggle('on',S.mono);
+    applyMono(); savePrefs();
+  });
 
   $$('.gitem',body).forEach(g=>g.addEventListener('pointerdown',e=>rippleAt(g,e)));
 
@@ -9154,6 +9219,7 @@ function pushThemeChooser(){
       ico.style.opacity='1';
       $$('[data-theme-choice] .radio',body).forEach(r=>r.classList.remove('on'));
       btn.querySelector('.radio').classList.add('on');
+      $('#monoGroup',body).hidden = S.theme==='night';
     },170);
   }));
 
