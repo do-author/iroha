@@ -3867,6 +3867,56 @@ html[data-theme="night"] body,
 
 /* home filter: a thin divider between "whose" chips and the media chips */
 .chip-sep{flex:0 0 auto; align-self:center; width:1px; height:18px; margin:0 4px; background:var(--line)}
+
+/* ---------- X-style profile ---------- */
+.prof.xprof{text-align:left; padding:0 16px 4px}
+.xprof .xprof-top{display:flex; align-items:flex-start; justify-content:space-between; gap:10px}
+.prof.under.xprof .av{margin:0 0 10px; flex:0 0 auto}
+.xprof .xprof-icons{display:flex; align-items:center; gap:10px; align-self:flex-start; padding-top:54px}   /* just under the banner, beside the avatar */
+.xicon{
+  width:40px; height:40px; border-radius:50%; display:grid; place-items:center;
+  border:1px solid var(--line); background:transparent; color:var(--ink);
+  transition:transform var(--dur-2) var(--spring), background-color var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
+}
+.xicon:active{transform:scale(.92)}
+.xicon svg{width:19px; height:19px}
+.xicon.on{color:#F5B83D; border-color:color-mix(in srgb,#F5B83D 55%,var(--line))}
+.xicon.on svg{fill:currentColor; stroke:currentColor}
+.xpill{
+  height:40px; padding:0 16px; border-radius:999px; border:1px solid var(--line);
+  background:transparent; color:var(--ink); font-size:13.5px; font-weight:800; white-space:nowrap;
+}
+.xpill:active{transform:scale(.96)}
+.xprof h2{justify-content:flex-start; text-align:left}
+.xprof .handle{text-align:left}
+.xprof .bio{margin:12px 0 0; text-align:left}
+.xprof .badge-demo,.xprof .pill-official,.xprof .profile-rel-status{margin-top:10px}
+.xprof .follow-counts{justify-content:flex-start; gap:14px; margin:12px 0 0}
+.xprof .follow-counts button{padding:2px 0}
+.xprof-actions{display:flex; gap:10px; margin-top:16px}
+.xprof-actions .obtn{flex:1 1 0; justify-content:center; padding:11px 10px; font-size:14px}
+.xprof-actions .obtn.follow-btn{background:var(--ink); border-color:var(--ink); color:var(--bg)}
+.xprof-actions .obtn.follow-btn.on{background:transparent; border-color:var(--line); color:var(--ink)}
+[data-theme="night"] .xprof-actions .obtn.follow-btn:not(.on){background:#F1EDF8 !important; border-color:#F1EDF8 !important; color:#151225 !important}
+
+/* floating round buttons over the banner (back / …), bar turns solid after scrolling */
+.xprof-screen > .navbar,
+[data-theme] .xprof-screen > .navbar{
+  position:absolute !important; left:0; right:0; top:0; z-index:6;
+  background:transparent !important; border-bottom-color:transparent !important; box-shadow:none !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+  transition:background-color .2s ease;
+}
+.xprof-screen > .navbar .iconbtn{
+  background:rgba(0,0,0,.42) !important; color:#fff !important; border-radius:50% !important;
+  -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px);
+}
+.xprof-screen.xprof-solid > .navbar,
+[data-theme] .xprof-screen.xprof-solid > .navbar{
+  background:var(--bg) !important; border-bottom-color:var(--line) !important;
+}
+.xprof-screen.xprof-solid > .navbar .iconbtn{background:transparent !important; color:var(--ink) !important}
+.xprof-screen .js-scroll{padding-top:0 !important}
 </style>
 </head>
 <body>
@@ -3891,7 +3941,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.9';
+const APP_VER='12.10';
 
 
 /* =========================================================
@@ -6961,13 +7011,18 @@ function renderMe(){
   const mediaCount=profileMediaItems(mine).length;
   host.innerHTML=`
     <div class="banner" style="${bannerCSS(u)}"></div>
-    <div class="prof under${q?' noanim':''}">
-      ${uav(u.id,84)}
+    <div class="prof under xprof${q?' noanim':''}">
+      <div class="xprof-top">
+        ${uav(u.id,84)}
+        <div class="xprof-icons">
+          <button class="xicon" id="meFavList" aria-label="お気に入り中の人">${I.star}</button>
+          <button class="xpill" id="editProf">プロフィールを編集</button>
+        </div>
+      </div>
       <h2>${esc(u.name)}${genderTag(u)}</h2>
       <p class="handle">@${esc(u.handle)}</p>
+      ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
       ${followCountsHTML(u)}
-      <p class="bio">${esc(u.bio)}</p>
-      <div class="prof-actions"><button class="obtn" id="editProf">プロフィールを編集</button></div>
     </div>
     <div class="utabs" id="meTabs">
       <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${mine.length}</small></button>
@@ -6976,6 +7031,7 @@ function renderMe(){
     </div>
     <div style="padding:6px 12px 0" id="meList"></div>`;
   $('#editProf').onclick=()=>pushEdit();
+  $('#meFavList').onclick=()=>{ haptic(5); pushFollowList('me','fav'); };
   $$('#meTabs .utab').forEach(b=>b.addEventListener('click',()=>{
     if(meTab===b.dataset.ut) return;
     haptic(6); meTab=b.dataset.ut;
@@ -7019,12 +7075,10 @@ function moveU(tabs, ind, animate=true){
 function followCountsHTML(u){
   const uid=escAttr(u.id);
   /* お気に入り is private, so only my own profile shows (and lists) it */
-  const favCount=u.id==='me' ? Object.values(S.users).filter(x=>x.id!=='me'&&x.fav&&!S.blocked.includes(x.id)).length : 0;
   return `<p class="follow-counts">
     <button type="button" data-fl="friends" data-fl-uid="${uid}"><b>${followListUids(u.id,'friends').length}</b>友達</button>
     <button type="button" data-fl="following" data-fl-uid="${uid}"><b>${followListUids(u.id,'following').length}</b>フォロー</button>
     <button type="button" data-fl="followers" data-fl-uid="${uid}"><b>${followListUids(u.id,'followers').length}</b>フォロワー</button>
-    ${u.id==='me'?`<button type="button" data-fl="fav" data-fl-uid="me"><b>${favCount}</b>お気に入り</button>`:''}
   </p>`;
 }
 /* who is in each list. Cloud: from the follows rows. Demo: only my own relations are known. */
@@ -7329,29 +7383,44 @@ function pushProfile(uid){
   profTab='posts';
   const s=screenShell('プロフィール',{right:isMe?'':`<button class="iconbtn" id="profMore" aria-label="その他">${I.dots}</button>`});
   s.dataset.owner=uid;
+  s.classList.add('xprof-screen');
   const body=s.querySelector('.js-scroll');
+  /* the bar floats over the banner; once the banner has scrolled away it turns solid and shows the name */
+  const navTtl=s.querySelector('.navbar .ttl');
+  body.addEventListener('scroll',()=>{
+    const solid=body.scrollTop>120;
+    if(solid!==s.classList.contains('xprof-solid')){
+      s.classList.toggle('xprof-solid',solid);
+      if(navTtl) navTtl.textContent=solid?(S.users[uid]?.name||''):'';
+    }
+  },{passive:true});
+  if(navTtl) navTtl.textContent='';
   const paint=()=>{
     const isBlocked=S.blocked.includes(uid);
     const isMuted=!isBlocked && S.muted.includes(uid);
     const mine=isBlocked?[]:S.posts.filter(p=>p.u===uid && canSeePostAudience(p));
     body.innerHTML=`
       <div class="banner" style="${bannerCSS(u)}"></div>
-      <div class="prof under">
-        ${uav(u.id,84)}
+      <div class="prof under xprof">
+        <div class="xprof-top">
+          ${uav(u.id,84)}
+          ${isBlocked?'':`<div class="xprof-icons">
+            ${isMe
+              ? `<button class="xicon" id="favListBtn" aria-label="お気に入り中の人">${I.star}</button>
+                 <button class="xpill" id="editBtn">プロフィールを編集</button>`
+              : `<button class="xicon${u.fav?' on':''}" id="favBtn" aria-label="${u.fav?'お気に入りを解除':'お気に入りに追加'}" aria-pressed="${!!u.fav}">${I.star}</button>`}
+          </div>`}
+        </div>
         <h2>${esc(u.name)}${genderTag(u)}</h2>
         ${u.handle?`<p class="handle">@${esc(u.handle)}</p>`:''}
         ${isBlocked?'<span class="profile-rel-status blocked">ブロック中</span>':isMuted?'<span class="profile-rel-status">ミュート中</span>':''}
-        ${u.official?`<span class="pill-official">${I.bot}iroha公式BOT</span>`:u.demo?`<span class="badge-demo" style="margin-top:11px">DEMO アカウント</span>`:''}
+        ${u.official?`<span class="pill-official">${I.bot}iroha公式BOT</span>`:u.demo?`<span class="badge-demo">DEMO アカウント</span>`:''}
+        ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
         ${isBlocked?'':followCountsHTML(u)}
-        <p class="bio">${esc(u.bio||'')}</p>
-        ${isBlocked?'':`<div class="prof-actions">
-          ${isMe
-            ? `<button class="obtn" id="editBtn">プロフィールを編集</button>`
-            : `<button class="obtn follow-btn${u.following?' on':''}" id="followBtn">${u.following?'フォロー中':'フォローする'}</button>
-               <button class="obtn${u.fav?' on':''}" id="favBtn">${I.star}${u.fav?'お気に入り中':'お気に入り'}</button>
-               <button class="obtn" id="dmBtn">${I.reply}DM</button>`}
+        ${isBlocked||isMe?'':`<div class="xprof-actions">
+          <button class="obtn" id="dmBtn">メッセージ</button>
+          <button class="obtn follow-btn${u.following?' on':''}" id="followBtn">${u.following?'フォロー中':'フォローする'}</button>
         </div>`}
-        ${isMe||isBlocked?'':'<p class="note">お気に入りは相手へ通知されず、他の人にも表示されません</p>'}
       </div>
       <div class="utabs" id="pfTabs">
         <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:(u.posts||0)}</small></button>
@@ -7360,7 +7429,10 @@ function pushProfile(uid){
       </div>
       <div style="padding:6px 12px 40px" id="pfList"></div>`;
 
-    if(isMe){ $('#editBtn',body).onclick=()=>pushEdit(); }
+    if(isMe){
+      $('#editBtn',body).onclick=()=>pushEdit();
+      const fl=$('#favListBtn',body); if(fl) fl.onclick=()=>{ haptic(5); pushFollowList('me','fav'); };
+    }
     else if(!isBlocked){
     $('#followBtn',body).onclick=()=>{
       const on=!u.following; u.following=on; haptic(10);
@@ -7386,7 +7458,8 @@ function pushProfile(uid){
       toast(u.fav?'お気に入りに追加しました':'お気に入りを解除しました');
       const b=$('#favBtn',body);
       b.classList.toggle('on',u.fav);
-      b.innerHTML=I.star+(u.fav?'お気に入り中':'お気に入り');
+      b.setAttribute('aria-pressed',u.fav?'true':'false');
+      b.setAttribute('aria-label',u.fav?'お気に入りを解除':'お気に入りに追加');
       /* demo people notice, and most of them favourite back */
       if(u.fav && u.demo && !u.favMe){
         setTimeout(()=>{
