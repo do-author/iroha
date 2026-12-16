@@ -730,17 +730,48 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .pull-host{transition:transform 460ms var(--spring-soft)}
 
 /* ---------- post card ---------- */
-/* v14.14 「新しい投稿 n件」: floats over the top of the feed (height 0, so the
-   cards never jump when it appears) and stays just below the app bar, which
-   overlays the top of the scroll area (hence --barH), while scrolling */
-.newposts-wrap{position:sticky; top:calc(var(--barH,124px) + 8px); height:0; z-index:6; display:flex; justify-content:center; overflow:visible}
-.newposts{margin-top:4px; padding:9px 16px; border:0; border-radius:999px; font:inherit; font-size:13px; font-weight:700;
-  color:var(--accent-ink); background:var(--accent); box-shadow:var(--glow), 0 6px 18px rgba(0,0,0,.18); cursor:pointer;
-  animation:newpostsIn .22s ease both}
-.newposts[hidden]{display:none}
-.newposts:active{transform:scale(.97)}
-@keyframes newpostsIn{from{opacity:0; transform:translateY(-6px)} to{opacity:1; transform:none}}
-@media (prefers-reduced-motion:reduce){ .newposts{animation:none} }
+/* v14.15 「新しい投稿 n件」: a small round frosted pill, the same glass as the bottom
+   nav (--nav / --glass / --glass-line), floating centred a little below the app
+   bar (--barH is the bar's height, set on the pane by fitBars). It stays in the
+   DOM and fades / springs in and out with the .show class. */
+.newposts{
+  position:absolute; z-index:7; left:50%; top:calc(var(--barH,124px) + 10px);
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  /* a real button, not a thin bar: never shrinks below its text (left:50% would
+     otherwise leave it only half the pane to size itself in) */
+  width:max-content; min-width:max-content; min-height:38px; padding:0 20px 0 16px; border-radius:999px;
+  font:inherit; font-size:13.5px; font-weight:700; letter-spacing:.02em; line-height:1.2; white-space:nowrap;
+  color:var(--ink);
+  background:var(--nav);
+  -webkit-backdrop-filter:var(--glass); backdrop-filter:var(--glass);
+  border:1px solid var(--glass-line);
+  box-shadow:0 6px 20px rgba(0,0,0,.14), inset 0 1px 0 var(--glass-edge);
+  cursor:pointer; -webkit-tap-highlight-color:transparent;
+  opacity:0; visibility:hidden; pointer-events:none;
+  transform:translate3d(-50%,-10px,0) scale(.92);
+  transition:opacity 220ms var(--ease-out), transform 420ms var(--spring), visibility 0s linear 420ms;
+}
+.newposts svg{width:16px; height:16px; flex:none}
+.newposts.show{
+  opacity:1; visibility:visible; pointer-events:auto;
+  transform:translate3d(-50%,0,0) scale(1);
+  transition:opacity 260ms var(--ease-out), transform 520ms var(--spring), visibility 0s;
+}
+.newposts.show:active{transform:translate3d(-50%,0,0) scale(.95); transition-duration:120ms}
+/* dark: deeper shadow so the pill separates from dark cards */
+[data-theme="dark"] .newposts{box-shadow:0 8px 24px rgba(0,0,0,.5), inset 0 1px 0 var(--glass-edge)}
+/* night: the bottom nav's own near-clear glass, a touch denser for legible text over the cards */
+[data-theme="night"] .newposts{
+  background:rgba(30,24,52,.30);
+  border-color:rgba(242,239,255,.12);
+  -webkit-backdrop-filter:saturate(112%) blur(16px);
+  backdrop-filter:saturate(112%) blur(16px);
+  box-shadow:0 8px 24px rgba(2,2,14,.30), inset 0 1px 0 rgba(255,255,255,.08);
+}
+@media (prefers-reduced-motion:reduce){
+  .newposts, .newposts.show{transform:translate3d(-50%,0,0); transition:opacity 160ms linear, visibility 0s linear 160ms}
+  .newposts.show{transition:opacity 160ms linear, visibility 0s}
+}
 .card{
   background:var(--card); border:1px solid var(--line);
   border-radius:20px; padding:16px 17px 13px; margin-bottom:12px;
@@ -3869,7 +3900,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.14';
+const APP_VER='14.15';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -5343,9 +5374,12 @@ function newPostsCount(){
 function paintNewPostsButton(){
   CLOUD.newPostCount=CLOUD.enabled ? newPostsCount() : 0;
   const b=$('#newPosts'); if(!b) return;
-  const n=CLOUD.newPostCount;
-  b.hidden=!n || CLOUD.newPostsLoading;
+  const n=CLOUD.newPostCount, show=!!n && !CLOUD.newPostsLoading;
+  /* the text is kept while it fades out */
   if(n) b.querySelector('.n').textContent=n>=50?'50件以上':n+'件';
+  b.classList.toggle('show',show);
+  b.tabIndex=show?0:-1;
+  b.setAttribute('aria-hidden',show?'false':'true');
 }
 async function showNewPosts(){
   if(CLOUD.newPostsLoading) return;
@@ -7171,8 +7205,8 @@ function paneHome(p){
         ${MEDIA_FILTERS.map(f=>`<button class="chip chip-sub${f.id===S.mediaFilter?' on':''}" data-mf="${f.id}" aria-pressed="${f.id===S.mediaFilter}">${f.label}</button>`).join('')}
       </div>
       </div>
-      <div class="newposts-wrap"><button class="newposts" id="newPosts" type="button" hidden>新しい投稿 <span class="n"></span></button></div>
-      <div id="feed"></div></div>`;
+      <div id="feed"></div></div>
+    <button class="newposts" id="newPosts" type="button" tabindex="-1" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg><span>新しい投稿 <span class="n"></span></span></button>`;
 
   $('#toSearch',p).onclick   = ()=>pushSearch();
   $('#toSettings',p).onclick = ()=>pushSettings();
