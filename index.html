@@ -3862,6 +3862,8 @@ html[data-theme="night"] body,
 
 .follow-counts button{display:inline-flex; align-items:baseline; gap:0; padding:4px 2px; color:var(--ink-3); font:inherit}
 .follow-counts button:active{opacity:.6}
+
+.tag-aud{background:var(--field); color:var(--ink-2); margin-right:6px}
 </style>
 </head>
 <body>
@@ -3886,7 +3888,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.2';
+const APP_VER='12.3';
 
 
 /* =========================================================
@@ -4055,6 +4057,7 @@ function rawPostVisibleForCurrentHome(p){
   if(p.archived && uid!=='me') return false;
   if(S.filter==='fav') return !!S.users[uid]?.fav;
   if(S.filter==='new') return !p.archived;
+  if(S.filter==='following') return !p.archived && !!S.users[uid]?.following;
   if(S.filter==='image'||S.filter==='audio') return mediaCatOf(p.media?[p.media.kind]:[])===S.filter;
   return (p.tag||'hitorigoto')===S.filter;
 }
@@ -5724,7 +5727,7 @@ function loadPrefs(){
     else if(p.theme==='dark') S.theme='dark';
     else S.theme='night';
     if(p.filter==='osusume') S.filter='new';
-    else if(['new','fav','image','audio'].includes(p.filter)) S.filter=p.filter;
+    else if(['new','fav','following','image','audio'].includes(p.filter)) S.filter=p.filter;
     if(['safety','raw','hide'].includes(p.media)) S.media=p.media;
     const savedQuietUntil=Number(p.quietUntil)||0;
     S.quietUntil=savedQuietUntil>Date.now()?savedQuietUntil:0;
@@ -6436,6 +6439,7 @@ function refreshPane(id){
 const FILTERS=[
   {id:'fav',      label:'お気に入り'},
   {id:'new',      label:'新着'},
+  {id:'following',label:'フォロー中'},
   {id:'image',    label:'画像・動画'},
   {id:'audio',    label:'音声'}
 ];
@@ -6486,10 +6490,16 @@ function visiblePosts(){
   );
   if(S.filter==='fav') return list.filter(p=>S.users[p.u]&&S.users[p.u].fav);
   if(S.filter==='new') return list.filter(p=>!p.arch);
+  if(S.filter==='following') return list.filter(p=>!p.arch && ((S.users[p.u]&&S.users[p.u].following) || (p.u==='me' && !!p.audience)));
   if(S.filter==='image'||S.filter==='audio') return list.filter(p=>mediaCatOf(mediaListOf(p).map(m=>m.kind))===S.filter);
   return list.filter(p=>p.tag===S.filter);
 }
 
+function audienceTagHTML(p){
+  if(p.audience==='followers') return `<span class="tag tag-aud">フォロー中のみ</span>`;
+  if(p.audience==='friends') return `<span class="tag tag-aud">友達のみ</span>`;
+  return '';
+}
 function postCard(p, opts={}){
   const u=S.users[p.u];
   return `<article class="card tap stagger" data-post="${p.id}">
@@ -6504,6 +6514,7 @@ function postCard(p, opts={}){
         </div>
       <p class="p-body">${esc(p.t)}</p>
       ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,loadPriority:opts.mediaPriority||'auto',feedStable:!!opts.feedStable,noVideoAdornment:!!opts.noVideoAdornment,xFeedStrip:true})}
+      ${audienceTagHTML(p)}
       ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
       ${p.pending
         ? `<span class="post-send-state">送信中…</span>`
@@ -6558,7 +6569,7 @@ function renderFeed(animate){
       ? feedLoadingHTML()
       : list.length
         ? list.map((p,i)=>postCard(p,{mediaPriority:i<6?'high':'low',feedStable:true})).join('')
-        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':S.filter==='image'?'画像・動画の投稿はまだありません':S.filter==='audio'?'音声の投稿はまだありません':'まだ投稿がありません'}</h3>
+        : `<div class="empty"><h3>${S.filter==='fav'?'お気に入りの投稿はまだありません':S.filter==='image'?'画像・動画の投稿はまだありません':S.filter==='audio'?'音声の投稿はまだありません':S.filter==='following'?'フォロー中の人の投稿はまだありません':'まだ投稿がありません'}</h3>
            <p>${S.filter==='fav'?'プロフィールからお気に入りに登録すると、ここに投稿がまとまります':'最初のひとことを置いてみませんか'}</p></div>`;
     wirePostActions(feed);
     wireFeedMediaStability(feed);
@@ -7984,6 +7995,7 @@ function pushPostDetail(pid){
         </div>
         <p class="pd-body">${esc(p.t)}</p>
         ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,feedStable:true,inlineVideo:true})}
+        ${audienceTagHTML(p)}
         ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
         <div class="pd-stats">
           <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}件の返信</span></button>
