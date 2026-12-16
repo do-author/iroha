@@ -3888,7 +3888,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.3';
+const APP_VER='12.4';
 
 
 /* =========================================================
@@ -3986,7 +3986,7 @@ function extFor(blob,name,kind){
   if(mime.includes('ogg')) return 'ogg'; if(mime.includes('mpeg')) return 'mp3'; if(mime.includes('wav')) return 'wav';
   if(kind==='video') return 'mp4'; if(kind==='audio') return 'webm'; return 'bin';
 }
-async function cloudUploadMedia(m,{scope='post',chatId=null}={}){
+async function cloudUploadMedia(m,{scope='post',chatId=null,limited=false}={}){
   if(!CLOUD.enabled || !m) return m;
   /* Selection never blocks on metadata decoding, so w/h may still be in
      flight. Settle it here: the row's width/height columns are written once
@@ -4006,10 +4006,18 @@ async function cloudUploadMedia(m,{scope='post',chatId=null}={}){
   const ext=extFor(blob,m.name,m.kind);
   const id=(crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2));
   const isDm=scope==='dm';
-  const bucket=isDm?'iroha-dm':'iroha-public';
+  /* restricted posts: private bucket, read through signed URLs only by people who can see the post */
+  let bucket=isDm?'iroha-dm':(limited && CLOUD.limitedBucket!==false ? 'iroha-limited' : 'iroha-public');
   const folder=isDm ? `${chatId}/${CLOUD.userId}` : `${CLOUD.userId}/${scope}`;
   const path=`${folder}/${id}.${ext}`;
-  must(await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:blob.type||undefined,upsert:false}));
+  let up=await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:blob.type||undefined,upsert:false});
+  if(up.error && bucket==='iroha-limited'){
+    /* bucket not created yet: keep posting, publicly stored as before */
+    console.warn('[iroha cloud] iroha-limited unavailable, using iroha-public',up.error);
+    CLOUD.limitedBucket=false; bucket='iroha-public';
+    up=await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:blob.type||undefined,upsert:false});
+  }
+  must(up);
   const out={kind:m.kind,bucket,path,name:m.name||'',dur:m.dur||0};
   if(validMediaWH(m.w,m.h)){ out._w=Number(m.w); out._h=Number(m.h); }
   return out;
@@ -4753,7 +4761,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
         cloudRows(sb.from('profiles').select('*')),
         cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
         cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-        cloudRows(sb.from('favorites').select('owner_id').eq('target_id',me)),
+        cloudFavoredPeers(sb,me),
         cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
         cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
         cloudRowsOptional(sb.from('follows').select('follower_id,followee_id'))
@@ -4763,7 +4771,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
         cloudRows(sb.from('profiles').select('*')),
         cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
         cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-        cloudRows(sb.from('favorites').select('owner_id').eq('target_id',me)),
+        cloudFavoredPeers(sb,me),
         cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
         cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
         cloudRows(sb.from('direct_chats').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('updated_at',{ascending:false})),
@@ -5198,7 +5206,7 @@ function mediaBackfillTarget(key){
   /* iroha-dm paths are chatId/senderId/file */
   if(bucket==='iroha-dm') return seg[1]===CLOUD.userId?{table:'message_media',bucket,path}:null;
   /* iroha-public paths are userId/scope/file */
-  if(bucket!=='iroha-public'||seg[0]!==CLOUD.userId) return null;
+  if((bucket!=='iroha-public'&&bucket!=='iroha-limited')||seg[0]!==CLOUD.userId) return null;
   const table=seg[1]==='reply'?'reply_media':seg[1]==='post'?'post_media':null;
   return table?{table,bucket,path}:null;
 }
@@ -5226,7 +5234,7 @@ async function cloudUploadAll(list, opts){
 
 async function cloudCreatePost(p){
   if(!CLOUD.enabled) return p;
-  const stored=await cloudUploadAll(mediaListOf(p),{scope:'post'});
+  const stored=await cloudUploadAll(mediaListOf(p),{scope:'post',limited:!!p.audience});
   const row={id:p.id,author_id:CLOUD.userId,body:p.t||'',tag:p.tag,media:mediaPayload(stored[0])||null,archived:false};
   if(p.filtered) row.filtered=true;
   if(p.audience) row.audience=p.audience;
@@ -5255,7 +5263,7 @@ async function cloudSetPostLike(p){
 }
 async function cloudCreateReply(p,r){
   if(!CLOUD.enabled||!p.cloud) return r;
-  const stored=await cloudUploadAll(mediaListOf(r),{scope:'reply'});
+  const stored=await cloudUploadAll(mediaListOf(r),{scope:'reply',limited:!!p.audience});
   const q=await CLOUD.client.from('replies').insert({id:r.id,post_id:p.id,author_id:CLOUD.userId,body:r.t||'',reply_to:cloudKey(r.to)||null,media:mediaPayload(stored[0])||null}).select().single();
   if(q.error) throw q.error;
   r.id=q.data.id;
@@ -7033,6 +7041,21 @@ async function cloudSetFollow(uid,on){
   const q=on?CLOUD.client.from('follows').upsert({follower_id:CLOUD.userId,followee_id:id},{onConflict:'follower_id,followee_id'})
             :CLOUD.client.from('follows').delete().eq('follower_id',CLOUD.userId).eq('followee_id',id);
   const r=await q; if(r.error) throw r.error;
+}
+/* Who favourited me is private. Instead of reading every favourite pointing at me,
+   ask the server only about the people where a feature needs the answer
+   (an existing DM peer for the photo/video gate, or someone whose DMs are
+   favourites-only). Falls back to the old read until the SQL is installed. */
+async function cloudFavoredPeers(sb,me){
+  if(CLOUD.favRpc!==false){
+    const r=await sb.rpc('iroha_favored_peers');
+    if(!r.error){
+      CLOUD.favRpc=true;
+      return (r.data||[]).map(x=>({owner_id: typeof x==='string' ? x : (x.iroha_favored_peers||x.owner_id||x.id)})).filter(x=>x.owner_id);
+    }
+    CLOUD.favRpc=false;
+  }
+  return cloudRows(sb.from('favorites').select('owner_id').eq('target_id',me));
 }
 async function cloudRowsOptional(promise){ try{ return await cloudRows(promise); }catch(e){ console.warn('[iroha cloud] optional table',e?.message||e); return []; } }
 function applyFollowRows(rows){
@@ -11844,6 +11867,9 @@ function confirmBlock(uid){
         catch(e){ cloudErr('block user',e); return; }
       }
       if(!S.blocked.includes(uid)) S.blocked.push(uid);
+      /* blocking ends any follow relation in both directions (the server does the same) */
+      if(S.users[uid]){ S.users[uid].following=false; S.users[uid].followsMe=false; }
+      S.followRows=(S.followRows||[]).filter(r=>!((r.f==='me'&&r.t===uid)||(r.f===uid&&r.t==='me')));
       const mi=S.muted.indexOf(uid);
       if(mi>=0){
         S.muted.splice(mi,1);
