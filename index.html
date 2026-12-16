@@ -3858,7 +3858,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.8';
+const APP_VER='14.9';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -3895,6 +3895,8 @@ const CLOUD={
   dmHistoryLoads:new Map(),
   initialSyncPromise:null,
   postsInitialLoading:false,
+  homeWarmShown:false,        /* home is showing the device snapshot until the first server load */
+  homeWarmCacheTimer:null,
   dmWarmCacheTimer:null,
   /* Opening a DM writes last_read_at. That write comes back through Realtime;
      do not turn our own read receipt into a full app reload. */
@@ -4450,10 +4452,127 @@ function cloudClearDmWarmCache(){
   if(!key) return;
   try{ localStorage.removeItem(key); }catch(_){}
 }
+/* ---------- home warm cache (v14.9) ----------
+   The newest posts of the last server snapshot, kept on the device so the home
+   feed can be painted at once on the next launch. The server snapshot replaces
+   it as soon as it arrives. Only public-bucket media is kept, as bucket/path:
+   never blob/data URLs or expiring signed URLs. */
+const HOME_WARM_CACHE_VERSION=1;
+const HOME_WARM_CACHE_POSTS=40;
+const HOME_WARM_CACHE_REPLIES=20;
+function homeWarmCacheKey(){
+  return CLOUD.userId ? `iroha:home-warm:v${HOME_WARM_CACHE_VERSION}:${CLOUD.userId}` : '';
+}
+function homeWarmMediaForCache(list){
+  return (list||[]).map(m=>{
+    if(!m || m.bucket!=='iroha-public' || typeof m.path!=='string' || !m.path) return null;
+    const out={};
+    for(const k of ['kind','bucket','path','name','dur','w','h']){
+      if(m[k]!==undefined && m[k]!==null) out[k]=m[k];
+    }
+    return out;
+  }).filter(Boolean);
+}
+function homeWarmMediaFromCache(list){
+  return (Array.isArray(list)?list:[]).map(m=>{
+    if(!m || m.bucket!=='iroha-public' || typeof m.path!=='string' || !m.path) return null;
+    const {data}=CLOUD.client.storage.from('iroha-public').getPublicUrl(m.path);
+    return {...m,src:data.publicUrl};
+  }).filter(Boolean);
+}
+function cloudSaveHomeWarmCache(){
+  if(!CLOUD.enabled || !CLOUD.userId) return;
+  const key=homeWarmCacheKey(); if(!key) return;
+  try{
+    const posts=S.posts
+      .filter(p=>p?.cloud && p.id && !p.pending && !p.failed && !p.profileOnly && !p._priorityShell)
+      .slice()
+      .sort((a,b)=>(b.ts||0)-(a.ts||0))
+      .slice(0,HOME_WARM_CACHE_POSTS)
+      .map(p=>({
+        id:p.id,u:p.u,t:p.t||'',tag:p.tag||'hitorigoto',filtered:!!p.filtered,audience:p.audience||'',
+        ts:Number(p.ts)||0,likes:Number(p.likes)||0,replies:Number(p.replies)||0,liked:!!p.liked,arch:!!p.arch,
+        media:homeWarmMediaForCache(mediaListOf(p)),
+        rep:(p.rep||[]).filter(r=>r?.cloud && r.id).slice(-HOME_WARM_CACHE_REPLIES).map(r=>({
+          id:r.id,u:r.u,t:r.t||'',to:r.to||null,ts:Number(r.ts)||0,likes:Number(r.likes)||0,liked:!!r.liked,
+          media:homeWarmMediaForCache(mediaListOf(r))
+        }))
+      }));
+    const ids=new Set();
+    posts.forEach(p=>{ ids.add(p.u); p.rep.forEach(r=>{ ids.add(r.u); if(r.to) ids.add(r.to); }); });
+    ids.delete('me');
+    const users={};
+    ids.forEach(id=>{
+      const u=S.users[id], c=dmWarmUserForCache(u);
+      if(c) users[id]={...c,following:!!u.following,followsMe:!!u.followsMe};
+    });
+    localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),users,posts}));
+  }catch(e){
+    console.warn('[iroha cache] home save',e);
+  }
+}
+function scheduleHomeWarmCacheSave(){
+  if(!CLOUD.enabled) return;
+  clearTimeout(CLOUD.homeWarmCacheTimer);
+  CLOUD.homeWarmCacheTimer=setTimeout(()=>{
+    CLOUD.homeWarmCacheTimer=null;
+    cloudSaveHomeWarmCache();
+  },300);
+}
+function cloudRestoreHomeWarmCache(){
+  if(!CLOUD.enabled || !CLOUD.userId) return false;
+  const key=homeWarmCacheKey(); if(!key) return false;
+  try{
+    const data=JSON.parse(localStorage.getItem(key)||'null');
+    if(!data || !Array.isArray(data.posts) || !data.users || typeof data.users!=='object') return false;
+    for(const [id,u] of Object.entries(data.users)){
+      if(!id || id==='me' || !u) continue;
+      const known=S.users[id];   /* the DM warm cache may already have restored this person */
+      if(known){ known.following=!!u.following; known.followsMe=!!u.followsMe; continue; }
+      S.users[id]={
+        id,cloudId:u.cloudId||id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
+        av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
+        isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
+        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:!!u.favMe,
+        following:!!u.following,followsMe:!!u.followsMe
+      };
+    }
+    const outbox=S.posts.filter(p=>p.pending||p.failed);
+    const outboxIds=new Set(outbox.map(p=>p.id));
+    const cached=data.posts.filter(p=>p && p.id && p.u && !outboxIds.has(p.id)).map(p=>{
+      const post={
+        id:p.id,u:p.u,t:String(p.t||''),tag:p.tag||'hitorigoto',filtered:!!p.filtered,
+        audience:['followers','friends'].includes(p.audience)?p.audience:'',
+        ts:Number(p.ts)||0,likes:Number(p.likes)||0,replies:Number(p.replies)||0,liked:!!p.liked,
+        req:isPostRequested(p.id),arch:!!p.arch,cloud:true,
+        rep:(Array.isArray(p.rep)?p.rep:[]).filter(r=>r && r.id && r.u).map(r=>{
+          const rr={id:r.id,u:r.u,t:String(r.t||''),to:r.to||null,ts:Number(r.ts)||0,
+            likes:Number(r.likes)||0,liked:!!r.liked,cloud:true};
+          setMediaList(rr,homeWarmMediaFromCache(r.media));
+          return rr;
+        })
+      };
+      setMediaList(post,homeWarmMediaFromCache(p.media));
+      return post;
+    });
+    if(!cached.length) return false;
+    S.posts=[...outbox,...cached].sort((a,b)=>(b.ts||0)-(a.ts||0));
+    return true;
+  }catch(e){
+    console.warn('[iroha cache] home restore',e);
+    return false;
+  }
+}
+function cloudClearHomeWarmCache(){
+  const key=homeWarmCacheKey();
+  if(!key) return;
+  try{ localStorage.removeItem(key); }catch(_){}
+}
+
 function cloudPrepareFastShell(){
-  /* Posts intentionally show a loading shell until the first server snapshot.
-     DMs do the opposite: restore the previous device snapshot immediately, then
-     let Supabase catch up in the background. */
+  /* Restore the previous device snapshot immediately — home posts (v14.9) and
+     DMs — then let Supabase catch up in the background. Without a home snapshot
+     (first launch) posts show the loading shell until the first server load. */
   Object.keys(S.users).forEach(id=>{
     if(id!=='me' && (S.users[id]?.demo || S.users[id]?.bot)) delete S.users[id];
   });
@@ -4463,6 +4582,9 @@ function cloudPrepareFastShell(){
   if(!hadDmCache){
     S.chats=S.chats.filter(c=>c.cloud && (c.msgs||[]).some(m=>m.pending||m.failed));
   }
+  /* after the DM cache: it rebuilds the people it knows from scratch */
+  CLOUD.homeWarmShown=cloudRestoreHomeWarmCache();
+  if(CLOUD.homeWarmShown) CLOUD.postsInitialLoading=false;
   S.notes={like:[],reply:[]};
 }
 
@@ -4549,6 +4671,28 @@ async function cloudInit(){
   }
 }
 async function cloudRows(promise){ const r=await promise; if(r.error) throw r.error; return r.data||[]; }
+
+/* v14.9: profiles are fetched by id for the people this device shows, never the
+   whole table. Chunks of 100 keep the request URL short. */
+async function cloudFetchProfileRows(cloudIds){
+  const list=[...new Set((cloudIds||[]).filter(id=>id && cloudUserKeyIsReal(id)))];
+  if(!list.length) return [];
+  const chunks=[]; for(let i=0;i<list.length;i+=100) chunks.push(list.slice(i,i+100));
+  const pages=await cloudMapLimit(chunks,4,c=>cloudRows(CLOUD.client.from('profiles').select('*').in('id',c)));
+  return pages.flat();
+}
+/* Write one profile row into S.users (creating the user if needed). */
+function cloudApplyProfileRow(u){
+  const key=localKey(u.id);
+  const target=key==='me'?S.users.me:(S.users[key]||{id:key,posts:0,replies:0,talks:0,fav:false,favMe:false});
+  Object.assign(target,{id:key,cloudId:u.id,name:u.name,handle:u.handle,bio:u.bio||'',av:u.av||'stone',gender:u.gender||'secret',
+    img:u.avatar_url||null,banner:u.banner_url||null,isActive:u.is_active!==false,
+    dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:(key==='me'?S.who:'all')});
+  if(key==='me' && ['all','replied','fav'].includes(u.dm_policy)) S.who=u.dm_policy;
+  S.users[key]=target;
+  if(key!=='me') CLOUD.remoteUserIds.add(key);
+  return target;
+}
 
 
 /* 投稿詳細の返信欄だけを手動更新する。
@@ -4648,22 +4792,27 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
   try{
     const sb=CLOUD.client, me=CLOUD.userId;
     const previousCloudPeers=new Set(S.chats.filter(c=>c.cloud).map(c=>c.u));
-    let profiles,posts,favOut,favIn,blocks=[],mutes=[],chats=[],states=[],notes=[],follows=[];
-    const prioritizeHome=!!(earlyPaint&&!initial&&S.tab==='home');
+    let posts,favOut,favIn,blocks=[],mutes=[],chats=[],states=[],notes=[],followsOut=[],followsIn=[];
+    /* With a device snapshot already on screen there is nothing to paint early. */
+    const prioritizeHome=!!(earlyPaint&&!initial&&S.tab==='home'&&!CLOUD.homeWarmShown);
+    /* v14.9: neither profiles nor follows are fetched whole any more. Follows: only
+       the rows that involve me; profiles: by id, further down (cloudFetchProfileRows). */
+    const followQueries=()=>[
+      cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('follower_id',me)),
+      cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('followee_id',me))
+    ];
     if(prioritizeHome){
       /* Do not let DM metadata/notifications compete with the first visible home screen. */
-      [profiles,posts,favOut,favIn,blocks,mutes,follows]=await Promise.all([
-        cloudRows(sb.from('profiles').select('*')),
+      [posts,favOut,favIn,blocks,mutes,followsOut,followsIn]=await Promise.all([
         cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
         cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
         cloudFavoredPeers(sb,me),
         cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
         cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
-        cloudRowsOptional(sb.from('follows').select('follower_id,followee_id'))
+        ...followQueries()
       ]);
     }else{
-      [profiles,posts,favOut,favIn,blocks,mutes,chats,states,notes,follows]=await Promise.all([
-        cloudRows(sb.from('profiles').select('*')),
+      [posts,favOut,favIn,blocks,mutes,chats,states,notes,followsOut,followsIn]=await Promise.all([
         cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
         cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
         cloudFavoredPeers(sb,me),
@@ -4672,46 +4821,57 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
         cloudRows(sb.from('direct_chats').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('updated_at',{ascending:false})),
         cloudRows(sb.from('direct_chat_state').select('*').eq('user_id',me)),
         cloudRows(sb.from('notifications').select('*').eq('recipient_id',me).order('created_at',{ascending:false}).limit(100)),
-        cloudRowsOptional(sb.from('follows').select('follower_id,followee_id'))
+        ...followQueries()
       ]);
     }
+    const follows=[...followsOut,...followsIn];
 
     const serverBlocked=[...new Set(blocks.map(x=>localKey(x.blocked_id)).filter(x=>x&&x!=='me'))];
     const blockListChanged=serverBlocked.slice().sort().join(',')!==S.blocked.slice().sort().join(',');
     const blockedSet=new Set(serverBlocked);
     const serverMuted=[...new Set(mutes.map(x=>localKey(x.muted_id)).filter(x=>x&&x!=='me'&&!blockedSet.has(x)))];
     const muteListChanged=serverMuted.slice().sort().join(',')!==S.muted.slice().sort().join(',');
-    const blockedProfileCache=new Map(
-      serverBlocked.map(id=>[id,S.users[id]]).filter(([,u])=>!!u)
-    );
     S.blocked=serverBlocked;
     S.muted=serverMuted;
     if(blockListChanged || muteListChanged) savePrefs();
 
-    for(const id of CLOUD.remoteUserIds) if(id!=='me') delete S.users[id];
-    CLOUD.remoteUserIds.clear();
     /* Cloud接続時はローカル専用BOT/DEMOユーザーも除外する。 */
     Object.keys(S.users).forEach(id=>{ if(id!=='me' && (S.users[id]?.demo || S.users[id]?.bot)) delete S.users[id]; });
-    for(const u of profiles){
-      const key=localKey(u.id);
-      const target=key==='me'?S.users.me:(S.users[key]||{id:key});
-      Object.assign(target,{id:key,cloudId:u.id,name:u.name,handle:u.handle,bio:u.bio||'',av:u.av||'stone',gender:u.gender||'secret',
-        img:u.avatar_url||null,banner:u.banner_url||null,isActive:u.is_active!==false,
-        dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:(key==='me'?S.who:'all'),
-        posts:0,replies:0,talks:0,fav:false,favMe:false});
-      if(key==='me'){
-        if(['all','replied','fav'].includes(u.dm_policy)) S.who=u.dm_policy;
+    /* the per-person counters are rebuilt from this snapshot below */
+    Object.values(S.users).forEach(u=>{ u.posts=0; u.replies=0; u.talks=0; });
+
+    /* v14.9: profiles of the people this snapshot shows, fetched by id. People known
+       from earlier (an opened profile, a follow list) stay in S.users without being
+       fetched again; only someone asked for here and not returned (a deleted account)
+       is dropped. People I blocked keep what we knew about them, as before. */
+    const askedProfiles=new Set(), gotProfiles=new Set();
+    const loadProfiles=async cloudIds=>{
+      const want=[...new Set(cloudIds.filter(id=>id && !askedProfiles.has(id)))];
+      want.forEach(id=>askedProfiles.add(id));
+      for(const row of await cloudFetchProfileRows(want)){ gotProfiles.add(row.id); cloudApplyProfileRow(row); }
+      for(const id of askedProfiles){
+        if(gotProfiles.has(id) || id===me) continue;
+        const key=localKey(id);
+        if(blockedSet.has(key)) continue;
+        delete S.users[key]; CLOUD.remoteUserIds.delete(key);
       }
-      S.users[key]=target; if(key!=='me') CLOUD.remoteUserIds.add(key);
-    }
-    for(const [id,u] of blockedProfileCache){
-      if(!S.users[id]) S.users[id]=u;
-      CLOUD.remoteUserIds.add(id);
-    }
+    };
     const outSet=new Set(favOut.map(x=>x.target_id)), inSet=new Set(favIn.map(x=>x.owner_id));
-    Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=outSet.has(id); u.favMe=inSet.has(id); });
+    const applyRelations=()=>{
+      Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=outSet.has(id); u.favMe=inSet.has(id); });
+      applyFollowRows(follows);
+    };
+    const peerOf=c=>c.user_a===me?c.user_b:c.user_a;
     const prevRel=new Map(Object.values(S.users).map(u=>[u.id,(u.following?1:0)+(u.followsMe?2:0)]));
-    applyFollowRows(follows);
+    await loadProfiles([
+      me,
+      ...posts.map(p=>p.author_id),
+      ...favOut.map(x=>x.target_id), ...favIn.map(x=>x.owner_id),
+      ...blocks.map(x=>x.blocked_id), ...mutes.map(x=>x.muted_id),
+      ...follows.flatMap(r=>[r.follower_id,r.followee_id]),
+      ...chats.map(peerOf), ...notes.map(n=>n.actor_id)
+    ]);
+    applyRelations();
     /* someone I follow followed me back (now friends), or I started following on another device:
        pick up their restricted posts in the background */
     if(!initial){
@@ -4742,6 +4902,30 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     postLikes.forEach(x=>{ likesByPost.set(x.post_id,(likesByPost.get(x.post_id)||0)+1); if(x.user_id===me) myPostLikes.add(x.post_id); });
     const likesByReply=new Map(), myReplyLikes=new Set();
     replyLikes.forEach(x=>{ likesByReply.set(x.reply_id,(likesByReply.get(x.reply_id)||0)+1); if(x.user_id===me) myReplyLikes.add(x.reply_id); });
+    /* a reply of mine may live on a post beyond the timeline window;
+       fetch those parents so the profile's 返信 tab is never short */
+    const mineReplies=await cloudRows(
+      sb.from('replies').select('post_id').eq('author_id',me).limit(300));
+    const seen=new Set(postIds);
+    const missing=[...new Set(mineReplies.map(x=>x.post_id).filter(id=>id&&!seen.has(id)))];
+    let extra=[], extraReps=[];
+    if(missing.length){
+      extra=await cloudRows(sb.from('posts').select('*').in('id',missing));
+      const extraIds=extra.map(x=>x.id);
+      if(extraIds.length){
+        extraReps=await cloudRows(sb.from('replies').select('*').in('post_id',extraIds).order('created_at',{ascending:true}));
+      }
+    }
+    /* v14.9: people who only appear further in (repliers, @-mentions, the parents
+       above, and — on the home-first path — DM peers and notification actors) */
+    await loadProfiles([
+      ...replies.flatMap(r=>[r.author_id,r.reply_to]),
+      ...extraReps.flatMap(r=>[r.author_id,r.reply_to]),
+      ...extra.map(p=>p.author_id),
+      ...chats.map(peerOf), ...notes.map(n=>n.actor_id)
+    ]);
+    applyRelations();
+
     const repsByPost=new Map();
     for(const r of replies){
       const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
@@ -4750,26 +4934,13 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
       if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
       if(S.users[rr.u]) S.users[rr.u].replies=(S.users[rr.u].replies||0)+1;
     }
-    /* a reply of mine may live on a post beyond the timeline window;
-       fetch those parents so the profile's 返信 tab is never short */
-    const mineReplies=await cloudRows(
-      sb.from('replies').select('post_id').eq('author_id',me).limit(300));
-    const seen=new Set(postIds);
-    const missing=[...new Set(mineReplies.map(x=>x.post_id).filter(id=>id&&!seen.has(id)))];
-    if(missing.length){
-      const extra=await cloudRows(sb.from('posts').select('*').in('id',missing));
-      const extraIds=extra.map(x=>x.id);
-      if(extraIds.length){
-        const extraReps=await cloudRows(sb.from('replies').select('*').in('post_id',extraIds).order('created_at',{ascending:true}));
-        for(const r of extraReps){
-          const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
-            media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
-            likes:0,liked:false,cloud:true};
-          if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
-        }
-        posts=posts.concat(extra);
-      }
+    for(const r of extraReps){
+      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
+        media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
+        likes:0,liked:false,cloud:true};
+      if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
     }
+    if(extra.length) posts=posts.concat(extra);
 
     const remotePosts=[];
     for(const p of posts){
@@ -4790,6 +4961,8 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
       S.posts=[...localOutbox,...remotePosts].sort((a,b)=>b.ts-a.ts);
       CLOUD.feedDirty=false;
       CLOUD.postsInitialLoading=false;
+      CLOUD.homeWarmShown=false;          /* the server snapshot has replaced the device one */
+      scheduleHomeWarmCacheSave();
     }else{
       const currentIds=new Set(S.posts.filter(p=>p.cloud).map(p=>p.id));
       const remoteIds=new Set(remotePosts.map(p=>p.id));
@@ -5265,6 +5438,7 @@ async function cloudSetProfileActive(active){
 async function cloudWithdrawProfile(){
   await cloudSetProfileActive(false);
   cloudClearDmWarmCache();
+  cloudClearHomeWarmCache();
 }
 async function cloudDeleteChatForEveryone(c){
   if(!CLOUD.enabled||!c?.cloud) return;
@@ -6936,24 +7110,42 @@ function pushFollowList(uid,kind){
   const title=kind==='fav'?'お気に入り':kind==='friends'?'友達':kind==='following'?'フォロー中':'フォロワー';
   const s=screenShell(uid==='me'||kind==='fav'?title:`${owner.name}の${title}`);
   const body=s.querySelector('.js-scroll');
-  const ids=followListUids(uid,kind);
-  body.innerHTML = ids.length ? ids.map(id=>{
-    const u=S.users[id];
-    const tags=[u.following&&u.followsMe?'友達':u.followsMe?'フォローされています':''].filter(Boolean);
-    return `<div class="row tapable" data-fl-open="${escAttr(id)}">
-      ${uav(id,48)}
-      <div class="row-main">
-        <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
-        <div class="row-s">@${esc(u.handle||'')}${tags.length?`・${tags.join('・')}`:''}</div>
-      </div>
-    </div>`;
-  }).join('') : `<div class="empty"><h3>${kind==='fav'?'お気に入りの人はいません':kind==='friends'?'友達はいません':kind==='following'?'フォロー中の人はいません':'フォロワーはいません'}</h3>
-      <p>${kind==='fav'?'プロフィールの「お気に入り」から追加できます（相手には通知されません）':kind==='friends'?'お互いにフォローすると友達になります':'フォローすると、ここに並びます'}</p></div>`;
-  $$('[data-fl-open]',body).forEach(r=>{
-    r.addEventListener('pointerdown',e=>rippleAt(r,e));
-    r.addEventListener('click',()=>{ haptic(5); pushProfile(r.dataset.flOpen); });
-  });
+  const paint=()=>{
+    const ids=followListUids(uid,kind);
+    body.innerHTML = ids.length ? ids.map(id=>{
+      const u=S.users[id];
+      const tags=[u.following&&u.followsMe?'友達':u.followsMe?'フォローされています':''].filter(Boolean);
+      return `<div class="row tapable" data-fl-open="${escAttr(id)}">
+        ${uav(id,48)}
+        <div class="row-main">
+          <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
+          <div class="row-s">@${esc(u.handle||'')}${tags.length?`・${tags.join('・')}`:''}</div>
+        </div>
+      </div>`;
+    }).join('') : `<div class="empty"><h3>${kind==='fav'?'お気に入りの人はいません':kind==='friends'?'友達はいません':kind==='following'?'フォロー中の人はいません':'フォロワーはいません'}</h3>
+        <p>${kind==='fav'?'プロフィールの「お気に入り」から追加できます（相手には通知されません）':kind==='friends'?'お互いにフォローすると友達になります':'フォローすると、ここに並びます'}</p></div>`;
+    $$('[data-fl-open]',body).forEach(r=>{
+      r.addEventListener('pointerdown',e=>rippleAt(r,e));
+      r.addEventListener('click',()=>{ haptic(5); pushProfile(r.dataset.flOpen); });
+    });
+  };
+  paint();
   push(s);
+  /* v14.9: profiles are loaded on demand, so people in this list may not be
+     known yet — fetch them and paint the list again */
+  if(CLOUD.enabled && kind!=='fav'){
+    const missing=[...new Set((S.followRows||[])
+      .filter(r=>r.f===uid || r.t===uid)
+      .map(r=>r.f===uid?r.t:r.f))]
+      .filter(id=>!S.users[id])
+      .map(cloudKey);
+    if(missing.length){
+      cloudFetchProfileRows(missing).then(rows=>{
+        rows.forEach(row=>cloudApplyProfileRow(row));
+        if(rows.length && s.isConnected) paint();
+      }).catch(e=>console.warn('[iroha cloud] follow list profiles',e));
+    }
+  }
 }
 document.addEventListener('click',e=>{
   const b=e.target instanceof Element ? e.target.closest('[data-fl]') : null;
@@ -6993,11 +7185,14 @@ async function cloudFavoredPeers(sb,me){
   return cloudRows(sb.from('favorites').select('owner_id').eq('target_id',me));
 }
 async function cloudRowsOptional(promise){ try{ return await cloudRows(promise); }catch(e){ console.warn('[iroha cloud] optional table',e?.message||e); return []; } }
+/* rows: the follows that involve me (that is all the reload fetches since v14.9).
+   Rows between other people were fetched when their profile was opened
+   (cloudRefreshProfile); they are kept instead of being thrown away. */
 function applyFollowRows(rows){
   Object.values(S.users).forEach(u=>{ u.following=false; u.followsMe=false; u.followers=0; u.followingCount=0; });
-  S.followRows=(rows||[]).map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)}));
-  (rows||[]).forEach(r=>{
-    const f=localKey(r.follower_id), t=localKey(r.followee_id);
+  const others=(S.followRows||[]).filter(r=>r.f!=='me' && r.t!=='me');
+  S.followRows=[...others,...(rows||[]).map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)}))];
+  S.followRows.forEach(({f,t})=>{
     if(S.users[t]) S.users[t].followers=(S.users[t].followers||0)+1;
     if(S.users[f]) S.users[f].followingCount=(S.users[f].followingCount||0)+1;
     if(f==='me' && S.users[t]) S.users[t].following=true;
@@ -7320,6 +7515,23 @@ function pushProfile(uid){
   };
   paint();
   push(s);
+  /* v14.9: the reload no longer loads every profile and follow, so ask the server
+     about this person when the screen opens. Repaint only if something changed. */
+  if(CLOUD.enabled && !isMe && cloudUserKeyIsReal(uid)){
+    const profileSig=()=>{
+      const x=S.users[uid]||u;
+      return JSON.stringify([x.name,x.handle,x.bio,x.av,x.gender,x.img||'',x.banner||'',x.isActive!==false,
+        !!x.following,!!x.followsMe,!!x.fav,
+        followListUids(uid,'following').length,followListUids(uid,'followers').length,
+        S.posts.filter(p=>p.u===uid).map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])]);
+    };
+    const before=profileSig();
+    cloudRefreshProfile(uid).then(()=>{
+      if(!s.isConnected || profileSig()===before) return;
+      u=S.users[uid]||u;
+      paint();
+    }).catch(e=>console.warn('[iroha cloud] profile open',e));
+  }
   /* pull to refresh: ask the server about this person right now */
   attachPTR(body,s,async()=>{
     if(CLOUD.enabled && !isMe && cloudUserKeyIsReal(uid)){
@@ -7351,6 +7563,12 @@ async function cloudRefreshProfile(uid){
   /* follow relations that involve this person */
   S.followRows=(S.followRows||[]).filter(r=>r.f!==uid && r.t!==uid)
     .concat(followRows.map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)})));
+  /* v14.9: the follow counts and lists only count people in S.users, and the
+     reload no longer loads every profile — fetch the ones still missing */
+  const unknownRelated=followRows.flatMap(r=>[r.follower_id,r.followee_id]).filter(id=>id && !S.users[localKey(id)]);
+  if(unknownRelated.length){
+    for(const row of await cloudFetchProfileRows(unknownRelated)) cloudApplyProfileRow(row);
+  }
   if(u){
     u.following=S.followRows.some(r=>r.f==='me'&&r.t===uid);
     u.followsMe=S.followRows.some(r=>r.f===uid&&r.t==='me');
