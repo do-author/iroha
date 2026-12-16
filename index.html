@@ -1029,6 +1029,14 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .prof h2{margin:0; font-size:23px; font-weight:800; letter-spacing:-.02em;
   display:flex; align-items:center; justify-content:center; gap:8px}
 .prof h2 .gtag{width:22px;height:22px;font-size:14px}
+/* v14.20 公式マーク next to the name (profile screen only): a seal in the accent
+   colour (black when 白黒化 is on) with a check in the accent's ink colour */
+.official-mark{display:inline-grid; place-items:center; width:21px; height:21px; flex:0 0 auto; margin-left:-3px}
+.official-mark svg{width:100%; height:100%; display:block}
+.official-mark .om-seal{fill:var(--accent-deep)}
+.official-mark .om-check{stroke:var(--accent-ink)}
+[data-theme="dark"] .official-mark .om-seal,
+[data-theme="night"] .official-mark .om-seal{fill:var(--accent)}
 .prof h2 .gtag .gender-svg{width:14px;height:14px}
 .prof .handle{margin:2px 0 0; font-size:14px; color:var(--ink-3); font-weight:600}
 .profile-rel-status{
@@ -3894,6 +3902,17 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
 
 /* The chip row owns sideways drags; they must never turn into a pull-to-refresh or a page bounce */
 .chiprow{overscroll-behavior-x:contain; touch-action:pan-x pan-y}
+
+/* v14.21 ナビの数字バッジ（通知・DM）: どのテーマでも、ふちなしの赤一色に白い数字。
+   上の night / 白黒化 の各ブロックより強い指定で、最後にまとめて上書きする */
+html[data-theme] .navbtn[data-tab] .bdg,
+html[data-theme] .navbtn[data-tab] .bdg.soft{
+  background:#E0245E !important;
+  color:#FFFFFF !important;
+  border:0 !important;
+  box-shadow:none !important;
+  text-shadow:none !important;
+}
 </style>
 </head>
 <body>
@@ -3918,7 +3937,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.19';
+const APP_VER='14.21';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4756,7 +4775,7 @@ function cloudApplyProfileRow(u){
   const key=localKey(u.id);
   const target=key==='me'?S.users.me:(S.users[key]||{id:key,posts:0,replies:0,talks:0,fav:false,favMe:false});
   Object.assign(target,{id:key,cloudId:u.id,name:u.name,handle:u.handle,bio:u.bio||'',av:u.av||'stone',gender:u.gender||'secret',
-    img:u.avatar_url||null,banner:u.banner_url||null,isActive:u.is_active!==false,
+    img:u.avatar_url||null,banner:u.banner_url||null,isActive:u.is_active!==false,officialMark:u.is_official===true,
     dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:(key==='me'?S.who:'all')});
   if(key==='me' && ['all','replied','fav'].includes(u.dm_policy)) S.who=u.dm_policy;
   S.users[key]=target;
@@ -4802,7 +4821,7 @@ async function cloudRefreshPostReplies(p){
         id:key,cloudId:u.id,name:u.name,handle:u.handle,bio:u.bio||'',
         av:u.av||'stone',gender:u.gender||'secret',
         img:u.avatar_url||null,banner:u.banner_url||null,
-        isActive:u.is_active!==false,
+        isActive:u.is_active!==false,officialMark:u.is_official===true,
         dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:'all'
       });
       S.users[key]=target;
@@ -6376,6 +6395,13 @@ function honor(name){
 }
 
 /* the small chip shown after a display name */
+/* v14.20 公式マーク: profiles.is_official (set only from the Supabase side for the
+   iroha Bot accounts; a DB trigger stops the app from writing it). Shown next to
+   the name on someone's profile screen only, never in the feed or DM lists. */
+function officialMark(u){
+  if(!u || !u.officialMark) return '';
+  return `<span class="official-mark" role="img" aria-label="公式アカウント" title="公式アカウント"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="om-seal" d="M12 1.8l2.3 1.7 2.8-.4 1.1 2.6 2.6 1.1-.4 2.8L22.2 12l-1.7 2.3.4 2.8-2.6 1.1-1.1 2.6-2.8-.4L12 22.2l-2.3-1.7-2.8.4-1.1-2.6-2.6-1.1.4-2.8L1.8 12l1.7-2.3-.4-2.8 2.6-1.1 1.1-2.6 2.8.4z"/><path class="om-check" d="M7.6 12.3l3 3 5.8-6.2" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+}
 function accountTag(u){
   if(!u) return '';
   if(u.bot)  return `<span class="badge-bot">${I.bot}BOT</span>`;
@@ -8089,7 +8115,7 @@ function pushProfile(uid){
               : `<button class="xicon${u.fav?' on':''}" id="favBtn" aria-label="${u.fav?'お気に入りを解除':'お気に入りに追加'}" aria-pressed="${!!u.fav}">${I.star}</button>`}
           </div>`}
         </div>
-        <h2>${esc(u.name)}${genderTag(u)}</h2>
+        <h2>${esc(u.name)}${officialMark(u)}${genderTag(u)}</h2>
         ${u.handle?`<p class="handle">@${esc(u.handle)}</p>`:''}
         ${isBlocked?'<span class="profile-rel-status blocked">ブロック中</span>':isMuted?'<span class="profile-rel-status">ミュート中</span>':''}
         ${u.official?`<span class="pill-official">${I.bot}iroha公式BOT</span>`:u.demo?`<span class="badge-demo">DEMO アカウント</span>`:''}
@@ -8229,7 +8255,7 @@ async function cloudRefreshProfile(uid){
   const pr=profRows[0];
   if(u && pr){
     Object.assign(u,{name:pr.name,handle:pr.handle,bio:pr.bio||'',av:pr.av||'stone',gender:pr.gender||'secret',
-      img:pr.avatar_url||null,banner:pr.banner_url||null,isActive:pr.is_active!==false,
+      img:pr.avatar_url||null,banner:pr.banner_url||null,isActive:pr.is_active!==false,officialMark:pr.is_official===true,
       dmPolicy:['all','replied','fav'].includes(pr.dm_policy)?pr.dm_policy:'all'});
   }
   /* follow relations that involve this person */
@@ -13291,7 +13317,7 @@ async function cloudAddPostRows(rows){
       const target=S.users[key]||{id:key,posts:0,replies:0,talks:0,fav:false,favMe:false,dmPolicy:'all'};
       Object.assign(target,{id:key,cloudId:u.id,name:u.name,handle:u.handle,bio:u.bio||'',
         av:u.av||'stone',gender:u.gender||'secret',img:u.avatar_url||null,banner:u.banner_url||null,
-        isActive:u.is_active!==false,dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:'all'});
+        isActive:u.is_active!==false,officialMark:u.is_official===true,dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:'all'});
       S.users[key]=target;
       if(key!=='me') CLOUD.remoteUserIds.add(key);
     }
