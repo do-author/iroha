@@ -3888,7 +3888,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.5';
+const APP_VER='12.6';
 
 
 /* =========================================================
@@ -12242,16 +12242,124 @@ function attachPTR(scroller, root, onRefresh){
     ring.classList.remove('ready'); ring.classList.add('busy');
     const started=Date.now();
     Promise.resolve().then(onRefresh).catch(()=>{}).then(()=>{
-      const wait=Math.max(0, 620-(Date.now()-started));   /* never flash by */
+      const wait=Math.max(0, 300-(Date.now()-started));   /* never flash by */
       setTimeout(()=>{ busy=false; settle(); }, wait);
     });
   }
 }
 
 /* what each screen does when it is pulled */
+/* Pull-to-refresh, the common way: fetch only posts newer than the newest one
+   already shown and add them on top, then update like/reply numbers in place.
+   Nothing that is already on screen is rebuilt, so a playing video keeps playing. */
+async function cloudFetchNewerPosts(){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const home=S.posts.filter(p=>p.cloud && !p.profileOnly);
+  const newestTs=home.reduce((m,p)=>Math.max(m,p.ts||0),0);
+  let q=sb.from('posts').select('*').order('created_at',{ascending:false}).limit(60);
+  if(newestTs) q=q.gt('created_at',new Date(newestTs).toISOString());
+  const rows=(await cloudRows(q)).filter(r=>!home.some(p=>p.id===r.id));
+  if(!rows.length) return [];
+
+  /* authors we have not seen yet */
+  const missing=[...new Set(rows.map(r=>r.author_id))].filter(id=>!S.users[localKey(id)]);
+  if(missing.length){
+    const profiles=await cloudRows(sb.from('profiles').select('*').in('id',missing));
+    for(const u of profiles){
+      const key=localKey(u.id);
+      const target=S.users[key]||{id:key,posts:0,replies:0,talks:0,fav:false,favMe:false,dmPolicy:'all'};
+      Object.assign(target,{id:key,cloudId:u.id,name:u.name,handle:u.handle,bio:u.bio||'',
+        av:u.av||'stone',gender:u.gender||'secret',img:u.avatar_url||null,banner:u.banner_url||null,
+        isActive:u.is_active!==false,dmPolicy:['all','replied','fav'].includes(u.dm_policy)?u.dm_policy:'all'});
+      S.users[key]=target;
+      if(key!=='me') CLOUD.remoteUserIds.add(key);
+    }
+  }
+
+  const ids=rows.map(r=>r.id);
+  const [likes,reps]=await Promise.all([
+    cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',ids)),
+    cloudRows(sb.from('replies').select('*').in('post_id',ids).order('created_at',{ascending:true}))
+  ]);
+  const likeCount=new Map(), myLikes=new Set();
+  likes.forEach(x=>{ likeCount.set(x.post_id,(likeCount.get(x.post_id)||0)+1); if(x.user_id===me) myLikes.add(x.post_id); });
+  const repsByPost=new Map();
+  for(const r of reps){
+    const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
+      media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),likes:0,liked:false,cloud:true};
+    if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]);
+    repsByPost.get(r.post_id).push(rr);
+  }
+  await attachMediaLists('reply',[...repsByPost.values()].flat(),r=>r.id);
+
+  const added=[];
+  for(const row of rows){
+    const rep=repsByPost.get(row.id)||[];
+    const post={id:row.id,u:localKey(row.author_id),t:row.body||'',tag:row.tag||'hitorigoto',
+      filtered:!!row.filtered,audience:(['followers','friends'].includes(row.audience)?row.audience:''),
+      media:await cloudHydrateMedia(row.media),ts:new Date(row.created_at).getTime(),
+      likes:likeCount.get(row.id)||0,replies:rep.length,liked:myLikes.has(row.id),
+      req:isPostRequested(row.id),rep,arch:!!row.archived,cloud:true};
+    const old=S.posts.findIndex(p=>p.id===row.id);   /* was only known from a profile */
+    if(old>=0) S.posts.splice(old,1);
+    added.push(post);
+  }
+  await attachMediaLists('post',added,p=>p.id);
+  S.posts.unshift(...added);
+  S.posts.sort((a,b)=>(b.ts||0)-(a.ts||0));
+  return added;
+}
+/* like / reply numbers of the posts already on screen: write only the numbers that changed */
+async function cloudRefreshVisibleCounts(){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const cards=[...document.querySelectorAll('#feed [data-post]')].slice(0,40);
+  const ids=[...new Set(cards.map(c=>c.dataset.post))].filter(id=>S.posts.some(p=>p.id===id&&p.cloud));
+  if(!ids.length) return;
+  const [likes,reps]=await Promise.all([
+    cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',ids)),
+    cloudRows(sb.from('replies').select('post_id').in('post_id',ids))
+  ]);
+  const lc=new Map(), mine=new Set(), rc=new Map();
+  likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
+  reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
+  ids.forEach(id=>{
+    const p=S.posts.find(x=>x.id===id); if(!p) return;
+    const L=lc.get(id)||0, R=rc.get(id)||0, liked=mine.has(id);
+    if(p.likes!==L || !!p.liked!==liked){
+      p.likes=L; p.liked=liked;
+      document.querySelectorAll(`#feed [data-like="${CSS.escape(id)}"]`).forEach(b=>{
+        b.classList.toggle('liked',liked);
+        const n=b.querySelector('.num'); if(n) n.textContent=L;
+      });
+    }
+    if(p.replies!==R){
+      p.replies=R;
+      document.querySelectorAll(`#feed [data-reply="${CSS.escape(id)}"] .num`).forEach(n=>{ n.textContent=R; });
+    }
+  });
+}
+/* put new cards on top of the feed without touching the ones already there */
+function prependFeedPosts(added){
+  const feed=$('#feed'); if(!feed) return;
+  const show=new Set(visiblePosts().map(p=>p.id));
+  const fresh=added.filter(p=>show.has(p.id) && !feed.querySelector(`[data-post="${CSS.escape(p.id)}"]`));
+  if(!fresh.length) return;
+  if(!feed.querySelector('[data-post]')){ quiet(()=>renderFeed(false)); return; }   /* empty state → normal render */
+  const html=fresh.map(p=>postCard(p,{mediaPriority:'high',feedStable:true})).join('');
+  feed.insertAdjacentHTML('afterbegin',html);
+  wireFeedMediaStability(feed);
+  wireCarousels(document);
+  wireFeedVideoButtons(feed);
+  wireFeedVideoAutoplay(feed);
+  revealAll(feed,0,true);
+}
 async function refreshFeed(){
   if(CLOUD.enabled){
-    await cloudReloadAll(false,true);
+    try{
+      const added=await cloudFetchNewerPosts();
+      prependFeedPosts(added);
+      await cloudRefreshVisibleCounts();
+    }catch(e){ cloudErr('refresh feed',e); }
   }else{
     demoStep(true);
     queueDemo(1+Math.floor(Math.random()*3));
