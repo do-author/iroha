@@ -3888,7 +3888,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.6';
+const APP_VER='12.7';
 
 
 /* =========================================================
@@ -4815,7 +4815,15 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     }
     const outSet=new Set(favOut.map(x=>x.target_id)), inSet=new Set(favIn.map(x=>x.owner_id));
     Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=outSet.has(id); u.favMe=inSet.has(id); });
+    const prevRel=new Map(Object.values(S.users).map(u=>[u.id,(u.following?1:0)+(u.followsMe?2:0)]));
     applyFollowRows(follows);
+    /* someone I follow followed me back (now friends), or I started following on another device:
+       pick up their restricted posts in the background */
+    if(!initial){
+      const gained=Object.values(S.users).filter(u=>u.id!=='me' && u.following &&
+        (!((prevRel.get(u.id)||0)&1) || (u.followsMe && !((prevRel.get(u.id)||0)&2)))).map(u=>u.id);
+      gained.forEach(uid=>cloudFetchRestrictedFromFollowing(uid).then(prependFeedPosts).catch(e=>cloudErr('restricted posts',e)));
+    }
 
     if(prioritizeHome){
       try{ await cloudPaintPriorityHome(sb,me,posts); }
@@ -7044,7 +7052,7 @@ function canSeePostAudience(p){
   if(!p || !p.audience || p.u==='me') return true;
   const a=S.users[p.u]; if(!a) return false;
   if(p.audience==='followers') return !!a.following;
-  if(p.audience==='friends') return !!(a.following && a.followsMe);
+  if(p.audience==='friends') return !!(a.following && (a.followsMe || p.cloud));
   return true;
 }
 async function cloudSetFollow(uid,on){
@@ -7334,7 +7342,13 @@ function pushProfile(uid){
       S.users.me.followingCount=Math.max(0,(S.users.me.followingCount||0)+(on?1:-1));
       S.followRows=(S.followRows||[]).filter(r=>!(r.f==='me'&&r.t===uid));
       if(on) S.followRows.push({f:'me',t:uid});
-      cloudSetFollow(uid,on).catch(e=>{ cloudErr('follow',e); toast('フォローを保存できませんでした'); });
+      cloudSetFollow(uid,on)
+        .then(async()=>{
+          if(on && CLOUD.enabled) prependFeedPosts(await cloudFetchRestrictedFromFollowing(uid));
+          else if($('#feed')) quiet(()=>renderFeed(false));
+          if(typeof paintList==='function') paintList();
+        })
+        .catch(e=>{ cloudErr('follow',e); toast('フォローを保存できませんでした'); });
       toast(on?'フォローしました':'フォローを解除しました');
       const b=$('#followBtn',body);
       b.classList.toggle('on',on); b.textContent=on?'フォロー中':'フォローする';
@@ -12162,6 +12176,7 @@ function openCompose(){
    ========================================================= */
 const PTR_ICON='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><g class="arc"><path d="M12 4.4a7.6 7.6 0 107.4 9.3"/><path d="M19.6 4.6v4.6h-4.6"/></g></svg>';
 
+const PTR_TIMEOUT_MS=10000;
 function attachPTR(scroller, root, onRefresh){
   if(!scroller||!root||scroller.dataset.ptr) return;
   scroller.dataset.ptr='1';
@@ -12241,7 +12256,13 @@ function attachPTR(scroller, root, onRefresh){
     ring.style.opacity=1; ring.style.transform='scale(1)';
     ring.classList.remove('ready'); ring.classList.add('busy');
     const started=Date.now();
-    Promise.resolve().then(onRefresh).catch(()=>{}).then(()=>{
+    /* never spin forever: after PTR_TIMEOUT_MS give the spinner back and say so.
+       A late answer is still applied when it arrives (duplicates are skipped). */
+    let timer=0;
+    const timedOut=new Promise(res=>{ timer=setTimeout(()=>res('timeout'),PTR_TIMEOUT_MS); });
+    Promise.race([Promise.resolve().then(onRefresh).then(()=>'done',()=>'done'), timedOut]).then(result=>{
+      clearTimeout(timer);
+      if(result==='timeout') toast('更新できませんでした');
       const wait=Math.max(0, 300-(Date.now()-started));   /* never flash by */
       setTimeout(()=>{ busy=false; settle(); }, wait);
     });
@@ -12253,12 +12274,35 @@ function attachPTR(scroller, root, onRefresh){
    already shown and add them on top, then update like/reply numbers in place.
    Nothing that is already on screen is rebuilt, so a playing video keeps playing. */
 async function cloudFetchNewerPosts(){
-  const sb=CLOUD.client, me=CLOUD.userId;
+  const sb=CLOUD.client;
   const home=S.posts.filter(p=>p.cloud && !p.profileOnly);
   const newestTs=home.reduce((m,p)=>Math.max(m,p.ts||0),0);
   let q=sb.from('posts').select('*').order('created_at',{ascending:false}).limit(60);
   if(newestTs) q=q.gt('created_at',new Date(newestTs).toISOString());
   const rows=(await cloudRows(q)).filter(r=>!home.some(p=>p.id===r.id));
+  return cloudAddPostRows(rows);
+}
+/* フォロー中のみ／友達のみ posts that became visible later (I followed someone,
+   or they followed me back). They can be older than the newest post on screen,
+   so "newer than the top" never finds them. The server decides what I may see;
+   this only asks for restricted posts by people I follow that I do not have yet. */
+async function cloudFetchRestrictedFromFollowing(onlyUid=null){
+  const sb=CLOUD.client;
+  const authors=(onlyUid?[onlyUid]:Object.values(S.users).filter(u=>u.id!=='me'&&u.following).map(u=>u.id))
+    .map(id=>cloudKey(id)).filter(Boolean);
+  if(!authors.length) return [];
+  const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
+  const out=[];
+  for(let i=0;i<authors.length;i+=80){
+    const rows=await cloudRows(sb.from('posts').select('*')
+      .neq('audience','all').in('author_id',authors.slice(i,i+80))
+      .order('created_at',{ascending:false}).limit(100));
+    out.push(...rows.filter(r=>!known.has(r.id)));
+  }
+  return cloudAddPostRows(out);
+}
+async function cloudAddPostRows(rows){
+  const sb=CLOUD.client, me=CLOUD.userId;
   if(!rows.length) return [];
 
   /* authors we have not seen yet */
@@ -12305,24 +12349,42 @@ async function cloudFetchNewerPosts(){
     added.push(post);
   }
   await attachMediaLists('post',added,p=>p.id);
-  S.posts.unshift(...added);
+  const fresh=added.filter(p=>!S.posts.some(x=>x.id===p.id && !x.profileOnly));
+  S.posts=S.posts.filter(x=>!(x.profileOnly && fresh.some(p=>p.id===x.id)));
+  S.posts.unshift(...fresh);
   S.posts.sort((a,b)=>(b.ts||0)-(a.ts||0));
-  return added;
+  return fresh;
 }
-/* like / reply numbers of the posts already on screen: write only the numbers that changed */
+/* Posts already on screen: drop the ones that were deleted (or are no longer
+   visible to me — archived, audience changed, blocked), then write only the
+   like / reply numbers that changed. */
 async function cloudRefreshVisibleCounts(){
   const sb=CLOUD.client, me=CLOUD.userId;
-  const cards=[...document.querySelectorAll('#feed [data-post]')].slice(0,40);
-  const ids=[...new Set(cards.map(c=>c.dataset.post))].filter(id=>S.posts.some(p=>p.id===id&&p.cloud));
+  const ids=[...new Set(S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed).map(p=>p.id))];
   if(!ids.length) return;
-  const [likes,reps]=await Promise.all([
-    cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',ids)),
-    cloudRows(sb.from('replies').select('post_id').in('post_id',ids))
+  /* ask in chunks so the request URL never gets too long */
+  const chunks=[]; for(let i=0;i<ids.length;i+=80) chunks.push(ids.slice(i,i+80));
+  const all=async make=>(await Promise.all(chunks.map(c=>cloudRows(make(c))))).flat();
+  const [alive,likes,reps]=await Promise.all([
+    all(c=>sb.from('posts').select('id,archived,author_id').in('id',c)),
+    all(c=>sb.from('post_likes').select('post_id,user_id').in('post_id',c)),
+    all(c=>sb.from('replies').select('post_id').in('post_id',c))
   ]);
+  const still=new Map(alive.map(r=>[r.id,r]));
+  const gone=ids.filter(id=>{
+    const r=still.get(id);
+    return !r || (r.archived && localKey(r.author_id)!=='me');
+  });
+  if(gone.length){
+    const g=new Set(gone);
+    S.posts=S.posts.filter(p=>!g.has(p.id));
+    gone.forEach(id=>document.querySelectorAll(`#feed [data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
+    if($('#feed') && !$('#feed [data-post]')) quiet(()=>renderFeed(false));   /* show the empty state */
+  }
   const lc=new Map(), mine=new Set(), rc=new Map();
   likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
   reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
-  ids.forEach(id=>{
+  ids.filter(id=>still.has(id)).forEach(id=>{
     const p=S.posts.find(x=>x.id===id); if(!p) return;
     const L=lc.get(id)||0, R=rc.get(id)||0, liked=mine.has(id);
     if(p.likes!==L || !!p.liked!==liked){
@@ -12338,15 +12400,21 @@ async function cloudRefreshVisibleCounts(){
     }
   });
 }
-/* put new cards on top of the feed without touching the ones already there */
+/* put new cards into the feed at their place in time, without touching the ones already there */
 function prependFeedPosts(added){
   const feed=$('#feed'); if(!feed) return;
-  const show=new Set(visiblePosts().map(p=>p.id));
-  const fresh=added.filter(p=>show.has(p.id) && !feed.querySelector(`[data-post="${CSS.escape(p.id)}"]`));
+  const list=visiblePosts();
+  const ids=new Set(added.map(p=>p.id));
+  const fresh=list.filter(p=>ids.has(p.id) && !feed.querySelector(`[data-post="${CSS.escape(p.id)}"]`));
   if(!fresh.length) return;
   if(!feed.querySelector('[data-post]')){ quiet(()=>renderFeed(false)); return; }   /* empty state → normal render */
-  const html=fresh.map(p=>postCard(p,{mediaPriority:'high',feedStable:true})).join('');
-  feed.insertAdjacentHTML('afterbegin',html);
+  for(const p of fresh){
+    const i=list.indexOf(p);
+    let before=null;
+    for(let j=i+1;j<list.length && !before;j++) before=feed.querySelector(`[data-post="${CSS.escape(list[j].id)}"]`);
+    const card=el(postCard(p,{mediaPriority:'high',feedStable:true}));
+    if(before) feed.insertBefore(card,before); else feed.appendChild(card);
+  }
   wireFeedMediaStability(feed);
   wireCarousels(document);
   wireFeedVideoButtons(feed);
@@ -12356,7 +12424,7 @@ function prependFeedPosts(added){
 async function refreshFeed(){
   if(CLOUD.enabled){
     try{
-      const added=await cloudFetchNewerPosts();
+      const added=[...await cloudFetchNewerPosts(), ...await cloudFetchRestrictedFromFollowing()];
       prependFeedPosts(added);
       await cloudRefreshVisibleCounts();
     }catch(e){ cloudErr('refresh feed',e); }
