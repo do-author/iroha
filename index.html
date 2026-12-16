@@ -3941,7 +3941,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='13.1';
+const APP_VER='13.2';
 
 
 /* =========================================================
@@ -7304,8 +7304,22 @@ function pop(){
     return;
   }
 
-  setTimeout(()=>node.remove(),430);
-  refreshPane(S.tab);
+  /* Every other screen (profile, post detail, lists…): same as DM — do not rebuild the
+     screen underneath while the 420ms slide is running. Rebuilding it mid-slide made the
+     return look like it snapped ("パン"). Refresh once, quietly, after the slide ends. */
+  let finished=false, fallback=0;
+  const finish=()=>{
+    if(finished) return;
+    finished=true;
+    node.removeEventListener('transitionend',onEnd);
+    if(fallback) clearTimeout(fallback);
+    node.remove();
+    quiet(()=>refreshPane(S.tab));
+    syncNavBadges();
+  };
+  const onEnd=e=>{ if(e.target===node && e.propertyName==='transform') finish(); };
+  node.addEventListener('transitionend',onEnd);
+  fallback=setTimeout(finish,500);
   syncNavBadges();
 }
 /* edge swipe back */
@@ -12346,7 +12360,10 @@ function attachPTR(scroller, root, onRefresh){
   root.appendChild(ind);
   const ring=ind.querySelector('.ptr-ring');
   const TH=66, MAX=104;
-  const postDetailAxisLock=!!root.dataset.post;
+  /* Screens you can swipe back from (post detail, someone's profile) wait for a real axis
+     decision: a sideways edge-swipe must never be taken as a pull-down (that dragged the page
+     down mid-swipe and made going back snap). */
+  const postDetailAxisLock=!!root.dataset.post || !!root.dataset.owner;
   let sx=0, sy=0, axis='', pulling=false, dist=0, busy=false, startedOnStrip=false;
 
   scroller.classList.add('pull-host');
