@@ -3858,7 +3858,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.10';
+const APP_VER='14.11';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -3897,6 +3897,11 @@ const CLOUD={
   postsInitialLoading:false,
   homeWarmShown:false,        /* home is showing the device snapshot until the first server load */
   homeWarmCacheTimer:null,
+  /* Realtime (v14.11): changes held while a full reload runs, the DM channel and
+     the channel of each open post-detail screen */
+  rtQueue:[], rtSeq:0,
+  dmChannel:null, dmChannelKey:'',
+  postChannels:new Map(),
   dmWarmCacheTimer:null,
   /* Opening a DM writes last_read_at. That write comes back through Realtime;
      do not turn our own read receipt into a full app reload. */
@@ -5048,12 +5053,8 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     for(const n of notes){
       const actor=localKey(n.actor_id);
       if(S.blocked.includes(actor) || !S.users[actor]) continue;
-      const p=S.posts.find(x=>x.id===n.post_id), r=p?.rep?.find(x=>x.id===n.reply_id);
-      const un=S.users[actor]||{name:'ユーザー'};
-      const item={id:n.id,u:actor,p:n.post_id,ts:new Date(n.created_at).getTime(),cloud:true};
-      if(n.kind==='like'){ item.t=`${un.name}があなたの投稿にいいねしました`; item.s=p?`「${(p.t||'').slice(0,18)}」`:''; S.notes.like.push(item); }
-      else if(n.kind==='reply'){ item.t=`${un.name}があなたの投稿に返信しました`; item.s=(r?.t||'').slice(0,80); S.notes.reply.push(item); }
-      else if(n.kind==='follow'){ item.p=null; item.openUser=actor; item.t=`${un.name}があなたをフォローしました`; item.s='フォロー'; S.notes.like.push(item); }
+      const made=cloudNoteFromRow(n);
+      if(made) S.notes[made.list].push(made.item);
       if(n.read_at) S.noteSeen.add(n.id);
     }
     const hiddenCachedPosts=S.posts.some(p=>p.cloud && p.u!=='me' && !S.users[p.u]);
@@ -5061,9 +5062,15 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     /* Background reloads (Realtime / 30 s poll / push) keep the Home snapshot as is,
        but an open post-detail screen fetches its own replies again. */
     $$('.screen[data-post]').forEach(sc=>sc._syncReplies?.());
+    /* v14.11: listen to the messages of exactly the chats this snapshot has */
+    cloudSyncDmChannel();
+    cloudSweepPostChannels();
   }catch(e){ cloudErr('reload',e); }
   finally{
     CLOUD.reloading=false;
+    /* Realtime changes that arrived meanwhile: this reload's snapshot may predate them */
+    const held=CLOUD.rtQueue.splice(0);
+    held.forEach(fn=>Promise.resolve().then(fn).catch(e=>console.warn('[iroha realtime]',e)));
     if(CLOUD.reloadAgain){
       const nextApplyPosts=CLOUD.reloadAgainApplyPosts;
       CLOUD.reloadAgain=false; CLOUD.reloadAgainApplyPosts=false;
@@ -5103,26 +5110,229 @@ function cloudScheduleReload(){
   /* Realtime keeps DMs/notifications/profile state live, but does not inject new posts into Home. */
   CLOUD.reloadTimer=setTimeout(()=>cloudReloadAll(false,false),260);
 }
+/* One notification row → the item shown in the 通知 tab ({list:'like'|'reply', item}),
+   or null for a kind this build does not show. The caller checks block/unknown actor.
+   replyText: the reply's body when the reply is not loaded in S.posts. */
+function cloudNoteFromRow(n, replyText){
+  const actor=localKey(n.actor_id);
+  const p=S.posts.find(x=>x.id===n.post_id), r=p?.rep?.find(x=>x.id===n.reply_id);
+  const un=S.users[actor]||{name:'ユーザー'};
+  const item={id:n.id,u:actor,p:n.post_id,ts:new Date(n.created_at).getTime(),cloud:true};
+  if(n.kind==='like'){ item.t=`${un.name}があなたの投稿にいいねしました`; item.s=p?`「${(p.t||'').slice(0,18)}」`:''; return {list:'like',item}; }
+  if(n.kind==='reply'){ item.t=`${un.name}があなたの投稿に返信しました`; item.s=(r?.t||replyText||'').slice(0,80); return {list:'reply',item}; }
+  if(n.kind==='follow'){ item.p=null; item.openUser=actor; item.t=`${un.name}があなたをフォローしました`; item.s='フォロー'; return {list:'like',item}; }
+  return null;
+}
+
+/* =========================================================
+   REALTIME (v14.11)
+   Each device listens only to what concerns it, and applies the row it
+   receives instead of reloading everything:
+   - notifications / direct_chat_state: filtered to me, applied in place
+   - messages: filtered to my chats (cloudSyncDmChannel), applied in place
+   - profiles (UPDATE): applied in place when the person is shown here
+   - direct_chats / favorites / user_blocks / user_mutes: filtered to me; these
+     are rare relationship changes, so they still run one full reload
+   - replies: one channel per open post-detail screen (cloudWatchPostReplies)
+   - posts / post_likes / reply_likes: not listened to. Numbers are picked up
+     by the 30 s check (an accepted delay of 30–60 s).
+   DELETE events cannot be filtered and carry only the primary key, so they are
+   matched against ids already on this device and otherwise ignored.
+   ========================================================= */
+function cloudRtNew(payload){ return payload?.new && Object.keys(payload.new).length ? payload.new : null; }
+function cloudRtOld(payload){ return payload?.old && Object.keys(payload.old).length ? payload.old : null; }
+/* A change arriving during a full reload would be overwritten by that reload's
+   older snapshot: hold it and apply it when the reload ends (cloudReloadAll). */
+function cloudRtApply(fn){
+  if(CLOUD.reloading){ CLOUD.rtQueue.push(fn); return; }
+  Promise.resolve().then(fn).catch(e=>console.warn('[iroha realtime]',e));
+}
+/* Subscribe; after a lost connection comes back, one full reload catches up on
+   what was missed. A channel removed on purpose never comes back, so it never reloads. */
+function cloudRtSubscribe(ch){
+  let down=false;
+  return ch.subscribe(status=>{
+    if(status==='SUBSCRIBED'){ if(down){ down=false; cloudScheduleReload(); } }
+    else if(status==='CHANNEL_ERROR' || status==='TIMED_OUT' || status==='CLOSED') down=true;
+  });
+}
+const cloudRtIsUuid=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''));
+
+async function cloudRtNotification(payload){
+  const n=cloudRtNew(payload);
+  if(!n){
+    const old=cloudRtOld(payload); if(!old?.id) return;
+    const had=[...S.notes.like,...S.notes.reply].some(x=>x.id===old.id); if(!had) return;
+    S.notes.like=S.notes.like.filter(x=>x.id!==old.id);
+    S.notes.reply=S.notes.reply.filter(x=>x.id!==old.id);
+    cloudRefreshUI(false);
+    return;
+  }
+  if(n.recipient_id!==CLOUD.userId) return;
+  /* someone followed me: my follow relations changed, which a full reload handles */
+  if(n.kind==='follow' && payload.eventType==='INSERT') cloudScheduleReload();
+  const actor=localKey(n.actor_id);
+  if(!S.users[actor] && cloudRtIsUuid(n.actor_id)){
+    for(const row of await cloudFetchProfileRows([n.actor_id])) cloudApplyProfileRow(row);
+  }
+  if(S.blocked.includes(actor) || !S.users[actor]) return;
+  let replyText;
+  if(n.kind==='reply' && n.reply_id){
+    const p=S.posts.find(x=>x.id===n.post_id);
+    if(!p?.rep?.some(x=>x.id===n.reply_id)){
+      const rows=await cloudRows(CLOUD.client.from('replies').select('body').eq('id',n.reply_id).limit(1));
+      replyText=rows[0]?.body||'';
+    }
+  }
+  const made=cloudNoteFromRow(n,replyText); if(!made) return;
+  S.notes.like=S.notes.like.filter(x=>x.id!==n.id);
+  S.notes.reply=S.notes.reply.filter(x=>x.id!==n.id);
+  S.notes[made.list].push(made.item);
+  S.notes[made.list].sort((a,b)=>(b.ts||0)-(a.ts||0));
+  if(n.read_at) S.noteSeen.add(n.id);
+  cloudRefreshUI(false);
+}
+
+async function cloudRtMessage(payload){
+  const row=cloudRtNew(payload); if(!row?.id) return;
+  const known=c=>(c.msgs||[]).some(m=>String(m.id)===String(row.id));
+  const c=S.chats.find(x=>String(x.id)===String(row.chat_id));
+  if(!c){ cloudScheduleReload(); return; }      /* a chat this device does not have yet */
+  if(known(c)) return;                          /* my own send, or already loaded */
+  const m=cloudMessageFromRow(row);
+  if(row.media) await attachMediaLists('message',[m],x=>x.id);
+  const live=S.chats.find(x=>String(x.id)===String(row.chat_id)); if(!live || known(live)) return;
+  live.msgs=[...(live.msgs||[]),m].sort((a,b)=>(a.ts||0)-(b.ts||0));
+  live.ts=Math.max(live.ts||0,m.ts||0);
+  /* cloudRefreshUI marks it read at once when this thread is open */
+  if(!m.me && !m.sys) live.unread=(live.unread||0)+1;
+  chatSig=null;
+  cloudRefreshUI(false);
+}
+function cloudRtMessageDeleted(payload){
+  const old=cloudRtOld(payload); if(!old?.id) return;
+  const c=S.chats.find(x=>(x.msgs||[]).some(m=>String(m.id)===String(old.id))); if(!c) return;
+  c.msgs=c.msgs.filter(m=>String(m.id)!==String(old.id));
+  c.unread=Math.max(0,Math.min(c.unread||0, c.msgs.filter(m=>!m.me&&!m.sys).length));
+  chatSig=null;
+  cloudRefreshUI(false);
+}
+function cloudRtChatState(payload){
+  const row=cloudRtNew(payload); if(!row || row.user_id!==CLOUD.userId) return;
+  const cid=String(row.chat_id||'');
+  /* our own read receipt coming back: already applied */
+  const until=Number(CLOUD.suppressChatStateUntil.get(cid)||0);
+  if(cid && Date.now()<until){
+    CLOUD.suppressChatStateUntil.delete(cid);
+    return;
+  }
+  const c=S.chats.find(x=>String(x.id)===cid); if(!c) return;
+  c.pin=!!row.pinned;
+  c.hidden=!!row.hidden;
+  if(row.last_read_at){
+    const seen=new Date(row.last_read_at).getTime();
+    c.unread=(c.msgs||[]).filter(m=>!m.me&&!m.sys&&m.ts>seen).length;
+  }
+  chatSig=null;
+  cloudRefreshUI(false);
+}
+function cloudRtChat(payload){
+  const row=cloudRtNew(payload);
+  if(row){
+    if(!S.chats.some(c=>String(c.id)===String(row.id))) cloudScheduleReload();   /* a new chat */
+    return;
+  }
+  const old=cloudRtOld(payload);
+  if(old?.id && S.chats.some(c=>String(c.id)===String(old.id))) cloudScheduleReload();   /* one of mine was deleted */
+}
+function cloudRtProfile(payload){
+  const row=cloudRtNew(payload); if(!row?.id) return;
+  if(!S.users[localKey(row.id)]) return;        /* someone this device does not show */
+  cloudApplyProfileRow(row);
+  cloudRefreshUI(false);
+}
+function cloudRtReplyDeleted(payload){
+  const old=cloudRtOld(payload); if(!old?.id) return;
+  cloudSweepPostChannels();
+  $$('.screen[data-post]').forEach(sc=>{
+    const p=S.posts.find(x=>x.id===sc.dataset.post);
+    if(p?.rep?.some(r=>String(r.id)===String(old.id))) sc._syncReplies?.();
+  });
+}
+
+/* Messages: one channel listening to exactly the chats in S.chats (the filter takes
+   at most 100 ids, so larger lists are split). Rebuilt only when that set changes. */
+function cloudSyncDmChannel(){
+  if(!CLOUD.enabled || !CLOUD.client || !CLOUD.channel) return;
+  const ids=[...new Set(S.chats.filter(c=>c.cloud && cloudRtIsUuid(c.id)).map(c=>String(c.id)))].sort();
+  const key=ids.join(',');
+  if(key===CLOUD.dmChannelKey) return;
+  CLOUD.dmChannelKey=key;
+  if(CLOUD.dmChannel){ CLOUD.client.removeChannel(CLOUD.dmChannel); CLOUD.dmChannel=null; }
+  if(!ids.length) return;
+  let ch=CLOUD.client.channel(`iroha-dm-${++CLOUD.rtSeq}`);
+  for(let i=0;i<ids.length;i+=100){
+    ch=ch.on('postgres_changes',
+      {event:'INSERT',schema:'public',table:'messages',filter:`chat_id=in.(${ids.slice(i,i+100).join(',')})`},
+      p=>cloudRtApply(()=>cloudRtMessage(p)));
+  }
+  CLOUD.dmChannel=cloudRtSubscribe(ch);
+}
+/* Replies of one open post-detail screen. Closed screens are swept on the next
+   event or reload. */
+function cloudWatchPostReplies(screen,pid){
+  if(!CLOUD.enabled || !CLOUD.client || !CLOUD.channel || !cloudRtIsUuid(pid)) return;
+  cloudSweepPostChannels();
+  const sync=()=>{ if(screen.isConnected) screen._syncReplies?.(); else cloudSweepPostChannels(); };
+  let ch=CLOUD.client.channel(`iroha-post-${++CLOUD.rtSeq}`);
+  for(const event of ['INSERT','UPDATE']){
+    ch=ch.on('postgres_changes',{event,schema:'public',table:'replies',filter:`post_id=eq.${pid}`},sync);
+  }
+  CLOUD.postChannels.set(screen,cloudRtSubscribe(ch));
+}
+function cloudSweepPostChannels(){
+  for(const [screen,ch] of CLOUD.postChannels){
+    if(screen.isConnected) continue;
+    CLOUD.client.removeChannel(ch);
+    CLOUD.postChannels.delete(screen);
+  }
+}
+
 function cloudStartRealtime(){
   if(!CLOUD.enabled||CLOUD.channel) return;
+  const me=CLOUD.userId;
   let ch=CLOUD.client.channel('iroha-live');
+  const on=(table,event,filter,fn)=>{
+    ch=ch.on('postgres_changes',{event,schema:'public',table,...(filter?{filter}:{})},fn);
+  };
+  const held=fn=>payload=>cloudRtApply(()=>fn(payload));
+  const reloadIfMine=cols=>payload=>{
+    const row=cloudRtNew(payload)||cloudRtOld(payload);
+    if(row && cols.some(c=>row[c]===me)) cloudScheduleReload();
+  };
 
-  ['profiles','posts','post_likes','replies','reply_likes','favorites','user_blocks','user_mutes','direct_chats','messages','notifications'].forEach(table=>{
-    ch=ch.on('postgres_changes',{event:'*',schema:'public',table},cloudScheduleReload);
-  });
+  on('notifications','INSERT',`recipient_id=eq.${me}`,held(cloudRtNotification));
+  on('notifications','UPDATE',`recipient_id=eq.${me}`,held(cloudRtNotification));
+  on('notifications','DELETE',null,held(cloudRtNotification));
 
-  ch=ch.on('postgres_changes',{event:'*',schema:'public',table:'direct_chat_state'},payload=>{
-    const row=payload?.new && Object.keys(payload.new).length ? payload.new : payload?.old;
-    const cid=String(row?.chat_id||'');
-    const until=Number(CLOUD.suppressChatStateUntil.get(cid)||0);
-    if(cid && Date.now()<until){
-      CLOUD.suppressChatStateUntil.delete(cid);
-      return;
-    }
-    cloudScheduleReload();
-  });
+  on('direct_chat_state','INSERT',`user_id=eq.${me}`,held(cloudRtChatState));
+  on('direct_chat_state','UPDATE',`user_id=eq.${me}`,held(cloudRtChatState));
 
-  CLOUD.channel=ch.subscribe();
+  on('direct_chats','INSERT',`user_a=eq.${me}`,cloudRtChat);
+  on('direct_chats','INSERT',`user_b=eq.${me}`,cloudRtChat);
+  on('direct_chats','DELETE',null,cloudRtChat);
+  on('messages','DELETE',null,held(cloudRtMessageDeleted));
+
+  on('favorites','INSERT',`owner_id=eq.${me}`,reloadIfMine(['owner_id','target_id']));
+  on('favorites','INSERT',`target_id=eq.${me}`,reloadIfMine(['owner_id','target_id']));
+  on('user_blocks','INSERT',`blocker_id=eq.${me}`,reloadIfMine(['blocker_id']));
+  on('user_mutes','INSERT',`owner_id=eq.${me}`,reloadIfMine(['owner_id']));
+
+  on('profiles','UPDATE',null,held(cloudRtProfile));
+  on('replies','DELETE',null,cloudRtReplyDeleted);
+
+  CLOUD.channel=cloudRtSubscribe(ch);
+  cloudSyncDmChannel();
 }
 
 /* =========================================================
@@ -7535,7 +7745,7 @@ function pushProfile(uid){
   /* pull to refresh: ask the server about this person right now */
   attachPTR(body,s,async()=>{
     if(CLOUD.enabled && !isMe && cloudUserKeyIsReal(uid)){
-      try{ await cloudRefreshProfile(uid); }catch(e){ cloudErr('refresh profile',e); }
+      try{ await cloudRefreshProfile(uid,{intoHome:false}); }catch(e){ cloudErr('refresh profile',e); }
     }
     if(!s.isConnected) return;
     u=S.users[uid]||u;
@@ -7544,8 +7754,8 @@ function pushProfile(uid){
 }
 /* One person's profile, straight from the server: profile row, follow relations,
    and their posts (deleted / no-longer-visible ones are dropped, new ones added,
-   like / reply numbers refreshed). intoHome:false (opening the profile) keeps the
-   posts it adds out of the Home feed; pull-to-refresh still puts them in, as before. */
+   like / reply numbers refreshed). intoHome:false (opening the profile and its
+   pull-to-refresh, since v14.10) keeps the posts it adds out of the Home feed. */
 async function cloudRefreshProfile(uid,{intoHome=true}={}){
   const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
   if(!cid) return;
@@ -8361,6 +8571,8 @@ function pushPostDetail(pid){
   }
   s._syncReplies=()=>syncRepliesFromServer().catch(e=>console.warn('[iroha cloud] post detail replies',e));
   s._syncReplies();
+  /* v14.11: new or edited replies on this post arrive through their own channel */
+  cloudWatchPostReplies(s,pid);
 
   /* 投稿詳細の返信欄も、ほかの画面と同じ下方向の引っ張り更新に対応。 */
   const detailScroller=s.querySelector('.js-scroll');
