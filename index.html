@@ -3888,7 +3888,7 @@ html[data-theme="night"] body,
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='12.7';
+const APP_VER='12.8';
 
 
 /* =========================================================
@@ -7421,6 +7421,69 @@ function pushProfile(uid){
   };
   paint();
   push(s);
+  /* pull to refresh: ask the server about this person right now */
+  attachPTR(body,s,async()=>{
+    if(CLOUD.enabled && !isMe && cloudUserKeyIsReal(uid)){
+      try{ await cloudRefreshProfile(uid); }catch(e){ cloudErr('refresh profile',e); }
+    }
+    if(!s.isConnected) return;
+    u=S.users[uid]||u;
+    paint();
+  });
+}
+/* One person's profile, straight from the server: profile row, follow relations,
+   and their posts (deleted / no-longer-visible ones are dropped, new ones added,
+   like / reply numbers refreshed). */
+async function cloudRefreshProfile(uid){
+  const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
+  if(!cid) return;
+  const [profRows,followRows,postRows]=await Promise.all([
+    cloudRows(sb.from('profiles').select('*').eq('id',cid)),
+    cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').or(`follower_id.eq.${cid},followee_id.eq.${cid}`)),
+    cloudRows(sb.from('posts').select('*').eq('author_id',cid).order('created_at',{ascending:false}).limit(100))
+  ]);
+  const u=S.users[uid];
+  const pr=profRows[0];
+  if(u && pr){
+    Object.assign(u,{name:pr.name,handle:pr.handle,bio:pr.bio||'',av:pr.av||'stone',gender:pr.gender||'secret',
+      img:pr.avatar_url||null,banner:pr.banner_url||null,isActive:pr.is_active!==false,
+      dmPolicy:['all','replied','fav'].includes(pr.dm_policy)?pr.dm_policy:'all'});
+  }
+  /* follow relations that involve this person */
+  S.followRows=(S.followRows||[]).filter(r=>r.f!==uid && r.t!==uid)
+    .concat(followRows.map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)})));
+  if(u){
+    u.following=S.followRows.some(r=>r.f==='me'&&r.t===uid);
+    u.followsMe=S.followRows.some(r=>r.f===uid&&r.t==='me');
+  }
+  /* their posts: drop what the server no longer gives me, add what is new */
+  const got=new Set(postRows.map(r=>r.id));
+  const oldestTs=postRows.length>=100 ? new Date(postRows[postRows.length-1].created_at).getTime() : 0;
+  const gone=S.posts.filter(p=>p.u===uid && p.cloud && !p.pending && !p.failed && !got.has(p.id) && (p.ts||0)>=oldestTs).map(p=>p.id);
+  if(gone.length){
+    const g=new Set(gone);
+    S.posts=S.posts.filter(p=>!g.has(p.id));
+    gone.forEach(id=>document.querySelectorAll(`#feed [data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
+  }
+  postRows.forEach(r=>{ const p=S.posts.find(x=>x.id===r.id); if(p){ p.arch=!!r.archived; p.t=r.body||''; p.audience=['followers','friends'].includes(r.audience)?r.audience:''; } });
+  const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
+  const added=await cloudAddPostRows(postRows.filter(r=>!known.has(r.id)));
+  prependFeedPosts(added);
+  /* numbers */
+  const ids=postRows.map(r=>r.id);
+  if(ids.length){
+    const chunks=[]; for(let i=0;i<ids.length;i+=80) chunks.push(ids.slice(i,i+80));
+    const all=async make=>(await Promise.all(chunks.map(c=>cloudRows(make(c))))).flat();
+    const [likes,reps]=await Promise.all([
+      all(c=>sb.from('post_likes').select('post_id,user_id').in('post_id',c)),
+      all(c=>sb.from('replies').select('post_id').in('post_id',c))
+    ]);
+    const lc=new Map(), mine=new Set(), rc=new Map();
+    likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
+    reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
+    ids.forEach(id=>{ const p=S.posts.find(x=>x.id===id); if(!p) return; p.likes=lc.get(id)||0; p.liked=mine.has(id); p.replies=rc.get(id)||0; });
+  }
+  if(u) u.posts=postRows.filter(r=>!r.archived).length;
 }
 
 /* =========================================================
