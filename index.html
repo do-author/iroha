@@ -3983,6 +3983,20 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
 /* Home: composer + chips live at the top of the feed scroller, so they move
    exactly with the page and slide under the fixed title bar. */
 #feedScroll > .hb-sub{margin:-24px -12px 0; padding:0 18px 24px}
+
+/* Night: like light/dark, the header line only appears once the page is scrolled */
+[data-theme="night"] .appbar:not(.stuck){border-bottom-color:transparent !important}
+[data-theme="night"] .tabpane[data-pane="home"] .appbar:not(.stuck){
+  background:transparent !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+  box-shadow:none !important;
+}
+
+/* DM: keep the line breaks the sender typed */
+.bub-text{white-space:pre-wrap}
+
+/* 白黒化: the request sheet's speech-bubble icon follows the mono palette */
+html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent); color:var(--accent-ink)}
 </style>
 </head>
 <body>
@@ -4007,7 +4021,7 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.3';
+const APP_VER='14.5';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -6915,7 +6929,7 @@ function paneBell(p){
     haptic(6); noteSeg=b.dataset.seg; openNoteSegment(noteSeg);
     $$('.segbtn',p).forEach(x=>x.classList.toggle('on',x===b));
     moveSeg($('#noteSeg',p),$('#noteInd',p));
-    renderNotes(true);
+    quiet(()=>renderNotes(false));   /* switch instantly — no fade/slide/stagger */
   }));
   wireScroll($('#noteScroll',p), $('#bellBar',p));
   attachPTR($('#noteScroll',p), p, refreshNotes);
@@ -8234,7 +8248,7 @@ function appendMsg(th,c,m,animate,i=0){
 
   const row=el(`<div class="msgrow${m.me?' me':''}${sendClass}${animate?' dm-new-message':''}" data-mid="${esc(key)}" data-day="${esc(day)}" data-msg-ts="${m.ts}">
     ${m.me?uav('me',30):uav(c.u,30)}
-    <div class="bub${m.media?' has-media':''}${m.media&&!m.t&&m.media.kind!=='audio'?' media-only':''}">${m.media?dmLazyMediaHTML(m):''}${m.t?esc(m.t):''}</div>
+    <div class="bub${m.media?' has-media':''}${m.media&&!m.t&&m.media.kind!=='audio'?' media-only':''}">${m.media?dmLazyMediaHTML(m):''}${m.t?`<span class="bub-text">${esc(m.t)}</span>`:''}</div>
     ${timeHTML}
   </div>`);
 
@@ -8935,6 +8949,11 @@ function pushSettings(){
           <div class="gt"><b>テーマ</b><span>${themeOpt(S.theme).label}${S.theme==='night'?'（夜空）':''}</span></div>
           <span class="chev">${I.chev}</span>
         </button>
+        <button class="gitem" id="monoItem">
+          <span class="gi">${I.sun}</span>
+          <div class="gt"><b>白黒化</b><span>黄色がなくなり、白黒表示になります（ライト・ダーク）</span></div>
+          <span class="sw${S.mono!==false?' on':''}" id="monoSw"></span>
+        </button>
       </div>
     </div>
 
@@ -8990,6 +9009,12 @@ function pushSettings(){
   $$('.gitem',body).forEach(g=>g.addEventListener('pointerdown',e=>rippleAt(g,e)));
   $('#stProf',body).onclick=()=>pushEdit();
   $('#stTheme',body).onclick=()=>pushThemeChooser();
+  $('#monoItem',body).addEventListener('click',()=>{
+    haptic(8);
+    S.mono = !(S.mono!==false);
+    $('#monoSw',body).classList.toggle('on',S.mono);
+    applyMono(); savePrefs();
+  });
   $$('[data-media]',body).forEach(b=>b.addEventListener('click',()=>{
     haptic(6); S.media=b.dataset.media; savePrefs();
     $$('[data-media] .radio',body).forEach(r=>r.classList.remove('on'));
@@ -9226,20 +9251,7 @@ function pushThemeChooser(){
         <div class="gt"><b>ダーク</b><span>黒を基調とした表示</span></div>
         <span class="radio${S.theme==='dark'?' on':''}"></span>
       </button>
-    </div></div>
-    <div class="group" id="monoGroup"${S.theme==='night'?' hidden':''}><div class="gcard">
-      <button class="gitem" id="monoItem">
-        <span class="gi">${I.sun}</span>
-        <div class="gt"><b>白黒化</b><span>黄色がなくなり、白黒表示になります（ライト・ダーク）</span></div>
-        <span class="sw${S.mono!==false?' on':''}" id="monoSw"></span>
-      </button>
     </div></div>`;
-  $('#monoItem',body).addEventListener('click',()=>{
-    haptic(8);
-    S.mono = !(S.mono!==false);
-    $('#monoSw',body).classList.toggle('on',S.mono);
-    applyMono(); savePrefs();
-  });
 
   $$('.gitem',body).forEach(g=>g.addEventListener('pointerdown',e=>rippleAt(g,e)));
 
@@ -9260,7 +9272,6 @@ function pushThemeChooser(){
       ico.style.opacity='1';
       $$('[data-theme-choice] .radio',body).forEach(r=>r.classList.remove('on'));
       btn.querySelector('.radio').classList.add('on');
-      $('#monoGroup',body).hidden = S.theme==='night';
     },170);
   }));
 
