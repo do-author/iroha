@@ -3948,12 +3948,12 @@ html[data-theme="dark"][data-mono="1"]{
   --accent-deep:#FFFFFF;
   --accent-ink:#0B0B0B;
   --nav-pill-ink:#0B0B0B;
-  --glow:none;
+  --glow:0 0 22px rgba(255,255,255,.22);
   --fresh-wash:rgba(255,255,255,.04);
 }
 html[data-theme="dark"][data-mono="1"] .fab-core{
   background:radial-gradient(circle at 36% 30%,#FFFFFF,#EDEAE3 62%,#CFCBC2);
-  color:#0B0B0B; box-shadow:0 6px 18px rgba(0,0,0,.5);
+  color:#0B0B0B; box-shadow:0 6px 18px rgba(255,255,255,.22), var(--glow);   /* dark 白黒化: the + glows white */
 }
 html[data-theme="dark"][data-mono="1"] .badge-bot{background:#F3EFE6; color:#0B0B0B}
 html[data-theme="dark"][data-mono="1"] .navbtn .bdg.soft{box-shadow:0 0 0 2.5px var(--nav-ring)}
@@ -6005,6 +6005,7 @@ function themeOpt(t){ return THEME_OPTS[t]||THEME_OPTS.night; }
 function applyMono(){
   /* 白黒化 only means something for light / dark; night keeps its own palette */
   document.documentElement.dataset.mono = (S.mono && S.theme!=='night') ? '1' : '0';
+  const core=document.querySelector('#fab .fab-core'); if(core) core.style.boxShadow='';   /* drop any glow set for the old palette */
 }
 function setTheme(t, animate=true){
   if(!THEME_OPTS[t]) t='night';
@@ -6367,10 +6368,12 @@ const navMorph=(()=>{
     const tx = t<=1 ? t : 1+(t-1)*0.45;
     fab.style.transform =
       `translate3d(${(baseX+dx*tx).toFixed(2)}px,${arc.toFixed(2)}px,0) scale(${(1-.03*b+swell).toFixed(3)})`;
+    /* shadow colour follows the theme: lavender at night, neutral when 白黒化 is on, gold otherwise */
+    const monoOn = S.theme!=='night' && document.documentElement.dataset.mono==='1';
+    const shRGB = S.theme==='night' ? '222,216,238' : monoOn ? (S.theme==='dark' ? '255,255,255' : '20,19,17') : '196,150,10';
+    const shA = monoOn ? (S.theme==='dark' ? .26+.12*b : .22+.10*b) : .42+.14*b;
     if(core) core.style.boxShadow =
-      S.theme==='night'
-        ? `0 ${(6+10*b).toFixed(1)}px ${(20+16*b).toFixed(1)}px rgba(222,216,238,${(.42+.14*b).toFixed(2)})`
-        : `0 ${(6+10*b).toFixed(1)}px ${(20+16*b).toFixed(1)}px rgba(196,150,10,${(.42+.14*b).toFixed(2)})`;
+      `0 ${(6+10*b).toFixed(1)}px ${(20+16*b).toFixed(1)}px rgba(${shRGB},${shA.toFixed(2)})`;
 
     /* bar: shrinks toward the FAB, sinks, and dissolves */
     nav.style.opacity   = (1-b*1.12).toFixed(3);
