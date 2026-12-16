@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ja" data-theme="night">
+<html lang="ja" data-theme="light" data-mono="1">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
-<meta name="theme-color" content="#151225">
+<meta name="theme-color" content="#FFFFFF">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="iroha">
@@ -13,7 +13,7 @@
 /* saved theme before first paint: keeps iOS/Safari top area in sync */
 try{
   const p=JSON.parse(localStorage.getItem('iroha:prefs:v1')||'null');
-  let t='night';
+  let t='light';   /* v14.19: default is ライト＋白黒化 */
   if(p){
     if(['night','light','dark'].includes(p.themeChoiceV2)) t=p.themeChoiceV2;
     else if(p.theme==='dark') t='dark';
@@ -3918,7 +3918,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.18';
+const APP_VER='14.19';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -6419,7 +6419,7 @@ const FRESH_AV = pickFreshAvatar();
 
 const now = Date.now();
 const S = {
-  theme:'night',
+  theme:'light',
   mono:true,
   tab:'home',
   filter:'new',
@@ -6479,7 +6479,7 @@ function loadPrefs(){
     S.mono = p.mono!==false;   /* default: 白黒化 on */
     if(['night','light','dark'].includes(p.themeChoiceV2)) S.theme=p.themeChoiceV2;
     else if(p.theme==='dark') S.theme='dark';
-    else S.theme='night';
+    else S.theme='light';
     if(p.filter==='osusume') S.filter='new';
     else if(p.filter==='image'||p.filter==='audio'){ S.filter='new'; S.mediaFilter=p.filter; }   /* old single-level value */
     else if(['new','fav','following'].includes(p.filter)) S.filter=p.filter;
@@ -6621,18 +6621,18 @@ function canStartNewDm(uid,notify=true){
 
 /* ---------- theme ---------- */
 const THEME_OPTS={
-  night:{label:'デフォルト', sub:'夜空', icon:()=>I.themeStar, color:'#151225'},
+  night:{label:'夜空', sub:'夜空の背景', icon:()=>I.themeStar, color:'#151225'},
   light:{label:'ライト', sub:'明るい背景', icon:()=>I.sun, color:'#FFFFFF'},
   dark:{label:'ダーク', sub:'黒を基調とした表示', icon:()=>I.moon, color:'#0B0B0B'}
 };
-function themeOpt(t){ return THEME_OPTS[t]||THEME_OPTS.night; }
+function themeOpt(t){ return THEME_OPTS[t]||THEME_OPTS.light; }
 function applyMono(){
   /* 白黒化 only means something for light / dark; night keeps its own palette */
   document.documentElement.dataset.mono = (S.mono && S.theme!=='night') ? '1' : '0';
   const core=document.querySelector('#fab .fab-core'); if(core) core.style.boxShadow='';   /* drop any glow set for the old palette */
 }
 function setTheme(t, animate=true){
-  if(!THEME_OPTS[t]) t='night';
+  if(!THEME_OPTS[t]) t='light';
   S.theme=t;
   document.documentElement.dataset.theme=t;
   applyMono();
@@ -9639,7 +9639,7 @@ function pushSettings(){
       <div class="gcard">
         <button class="gitem" id="stTheme">
           <span class="gi">${themeOpt(S.theme).icon()}</span>
-          <div class="gt"><b>テーマ</b><span>${themeOpt(S.theme).label}${S.theme==='night'?'（夜空）':''}</span></div>
+          <div class="gt"><b>テーマ</b><span>${themeOpt(S.theme).label}</span></div>
           <span class="chev">${I.chev}</span>
         </button>
         <button class="gitem" id="monoItem">
@@ -9931,7 +9931,7 @@ function pushThemeChooser(){
     <div class="group"><div class="gcard">
       <button class="gitem" data-theme-choice="night">
         <span class="gi">${I.themeStar}</span>
-        <div class="gt"><b>デフォルト</b><span>夜空</span></div>
+        <div class="gt"><b>夜空</b><span>夜空の背景</span></div>
         <span class="radio${S.theme==='night'?' on':''}"></span>
       </button>
       <button class="gitem" data-theme-choice="light">
