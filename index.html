@@ -3968,6 +3968,17 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
 /* 話す button: smaller */
 .talkbtn{padding:6px 12px; gap:5px; font-size:12.5px}
 .talkbtn svg{width:15px; height:15px}
+
+/* DM: multi-line input — text on top, buttons on a row underneath */
+.dm-compose-shell.multi{
+  display:grid; grid-template-columns:auto 1fr auto auto;
+  grid-template-areas:"t t t t" "m . a s";
+  row-gap:2px; border-radius:24px; padding:8px 6px 5px 9px;
+}
+.dm-compose-shell.multi .msgfield{grid-area:t; max-height:170px; padding:4px 6px}
+.dm-compose-shell.multi .dm-media-btn{grid-area:m}
+.dm-compose-shell.multi .dm-mic-btn{grid-area:a}
+.dm-compose-shell.multi .sendbtn{grid-area:s}
 </style>
 </head>
 <body>
@@ -3992,7 +4003,8 @@ html[data-theme="dark"][data-mono="1"] .xicon.on{color:var(--ink); border-color:
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.1';
+const APP_VER='14.2';
+const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
 /* =========================================================
@@ -7816,7 +7828,20 @@ function pushThread(cid){
 
   const inp=$('#msgIn',s), send=$('#sendBtn',s), dmAttBox=$('#dmAtt',s);
   let dmAtts=[];
-  const autoGrow=()=>{ inp.style.height='auto'; inp.style.height=Math.min(inp.scrollHeight,120)+'px';
+  /* One line: pill. Two or more lines: the text gets its own full-width area
+     above the buttons, grows up to DM_INPUT_MAX_H and then scrolls inside. */
+  const shell=s.querySelector('.dm-compose-shell');
+  const oneLineH=()=>{ const cs=getComputedStyle(inp);
+    return parseFloat(cs.lineHeight)+parseFloat(cs.paddingTop)+parseFloat(cs.paddingBottom)+2; };
+  const autoGrow=()=>{
+    const fit=()=>{ inp.style.height='auto'; return inp.scrollHeight; };
+    let multi=shell.classList.contains('multi');
+    if(inp.value.includes('\n')) multi=true;
+    else if(!multi){ multi = fit()>oneLineH(); }
+    else { shell.classList.remove('multi'); multi = fit()>oneLineH(); }
+    shell.classList.toggle('multi',multi);
+    const h=fit();
+    inp.style.height=Math.min(h,multi?DM_INPUT_MAX_H:120)+'px';
     send.classList.toggle('live', inp.value.trim().length>0 || dmAtts.length>0); };
 
   /* A voice note stands alone, exactly as in the post composer. */
