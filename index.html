@@ -733,9 +733,12 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 /* v14.15 「新しい投稿 n件」: a small round frosted pill, the same glass as the bottom
    nav (--nav / --glass / --glass-line), floating centred a little below the app
    bar (--barH is the bar's height, set on the pane by fitBars). It stays in the
-   DOM and fades / springs in and out with the .show class. */
+   DOM and fades / springs in and out with the .show class.
+   v14.17: at the top of Home it sits just under the chip row (#chips) instead;
+   placeNewPostsButton() sets --npTop from the scroll position, and once the chip
+   row has scrolled under the bar it falls back to the bar's bottom edge. */
 .newposts{
-  position:absolute; z-index:7; left:50%; top:calc(var(--barH,124px) + 10px);
+  position:absolute; z-index:7; left:50%; top:var(--npTop, calc(var(--barH,124px) + 10px));
   display:inline-flex; align-items:center; justify-content:center; gap:7px;
   /* a real button, not a thin bar: never shrinks below its text (left:50% would
      otherwise leave it only half the pane to size itself in) */
@@ -844,7 +847,7 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   font-size:12.5px; font-weight:700; line-height:1.25; padding:4px 11px; border-radius:9px;
 }
 .tag-arch{background:var(--field);color:var(--ink-3)}
-.p-foot{display:flex; align-items:center; gap:22px; margin-top:9px}
+.p-foot{display:flex; align-items:center; gap:22px; margin-top:5px}
 .act{
   display:inline-flex; align-items:center; gap:8px;
   font-size:14px; font-weight:700; color:var(--ink-3);
@@ -1763,21 +1766,8 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .media-video-range::-moz-range-track{height:4px;border-radius:999px;background:rgba(255,255,255,.34)}
 .media-video-range::-moz-range-progress{height:4px;border-radius:999px;background:#fff}
 .media-video-range::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#fff;border:0}
-/* v8.6: the whole video transport bar mirrors the dark theme in light mode. */
-[data-theme="light"] .media-video-controls{color:#111}
-[data-theme="light"] .media-video-toggle,
-[data-theme="light"] .media-video-sound-toggle{
-  color:#111;
-  filter:drop-shadow(0 1px 3px rgba(255,255,255,.75));
-}
-[data-theme="light"] .media-video-range::-webkit-slider-runnable-track{
-  background:linear-gradient(to right,#111 0 var(--video-progress),rgba(17,17,17,.32) var(--video-progress) 100%);
-  box-shadow:0 1px 3px rgba(255,255,255,.18);
-}
-[data-theme="light"] .media-video-range::-webkit-slider-thumb{background:#111;box-shadow:0 1px 4px rgba(0,0,0,.24)}
-[data-theme="light"] .media-video-range::-moz-range-track{background:rgba(17,17,17,.32)}
-[data-theme="light"] .media-video-range::-moz-range-progress{background:#111}
-[data-theme="light"] .media-video-range::-moz-range-thumb{background:#111}
+/* v14.17: media always sits on black, so the transport bar stays white in every
+   theme (the v8.6 light-theme override that turned it dark ink is gone). */
 @media (max-width:420px){
   .media-video-controls{left:16px;right:16px;grid-template-columns:32px minmax(0,1fr) 32px;gap:9px}
   .media-video-toggle,.media-video-sound-toggle{width:32px;height:32px}
@@ -3814,7 +3804,7 @@ html[data-theme="light"][data-mono="1"] .navbtn .bdg.soft{box-shadow:0 0 0 2.5px
 html[data-theme="light"][data-mono="1"] .segdot{box-shadow:none}
 html[data-theme="light"][data-mono="1"] .xicon.on{color:var(--ink); border-color:var(--ink)}
 html[data-theme="light"][data-mono="1"] .fab-core{
-  background:radial-gradient(circle at 36% 30%,#4A4844,#1A1917 62%,#000);
+  background:#1A1917;   /* flat: no top highlight / gloss */
   color:#FFFFFF; box-shadow:0 6px 18px rgba(0,0,0,.28);
 }
 html[data-theme="light"][data-mono="1"] .badge-bot{background:#1A1917; color:#FFFFFF}
@@ -3900,7 +3890,7 @@ html[data-mono="1"]:not([data-theme="night"]) .sheet-ico{background:var(--accent
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.16';
+const APP_VER='14.17';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -5377,9 +5367,21 @@ function paintNewPostsButton(){
   const n=CLOUD.newPostCount, show=!!n && !CLOUD.newPostsLoading;
   /* the text is kept while it fades out */
   if(n) b.querySelector('.n').textContent=n>=50?'50件以上':n+'件';
+  if(show) placeNewPostsButton();
   b.classList.toggle('show',show);
   b.tabIndex=show?0:-1;
   b.setAttribute('aria-hidden',show?'false':'true');
+}
+/* At the top of Home the button sits just under the chip row; once the chip row
+   has scrolled up under the app bar it stays just under the bar (the old place).
+   Called on every Home scroll frame and whenever the button is shown. */
+function placeNewPostsButton(){
+  const b=$('#newPosts'), chips=$('#chips'), bar=$('#homeBar');
+  if(!b||!chips||!bar) return;
+  const host=b.offsetParent; if(!host) return;   /* Home pane hidden: nothing to measure */
+  const top=host.getBoundingClientRect().top;
+  const y=Math.max(bar.getBoundingClientRect().bottom, chips.getBoundingClientRect().bottom)-top;
+  b.style.setProperty('--npTop', Math.round(y+10)+'px');
 }
 async function showNewPosts(){
   if(CLOUD.newPostsLoading) return;
@@ -7238,6 +7240,15 @@ function paneHome(p){
   wireScroll($('#feedScroll',p), $('#homeBar',p));
   attachPTR($('#feedScroll',p), p, refreshFeed);
   $('#newPosts',p).addEventListener('click',()=>{ haptic(5); showNewPosts(); });
+  {
+    /* keep 「新しい投稿」 under the chip row, then under the bar (placeNewPostsButton) */
+    let npTick=false;
+    const npPlace=()=>{ npTick=false; placeNewPostsButton(); };
+    $('#feedScroll',p).addEventListener('scroll',()=>{
+      if(npTick) return; npTick=true; requestAnimationFrame(npPlace);
+    },{passive:true});
+    if(window.ResizeObserver) new ResizeObserver(()=>placeNewPostsButton()).observe($('#chips',p));
+  }
   renderFeed(false);
 }
 
