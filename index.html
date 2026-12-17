@@ -3947,7 +3947,7 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.22';
+const APP_VER='14.24';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -7209,6 +7209,8 @@ function goTab(id){
   /* A newly-built pane already rendered itself. Rendering it again here
      restarted profile/content entrance animations and made the profile tab feel late. */
   if(existed) quiet(()=>refreshPane(id));
+  /* v14.23: opening my profile fetches my newest posts from the server (Home's 250 may not hold them) */
+  if(id==='me') cloudRefreshMePosts();
   /* v14.11: opening 通知 fetches the notifications alone (not the whole app) */
   if(id==='bell' && CLOUD.enabled){
     cloudRefreshNotes()
@@ -7718,6 +7720,7 @@ function paneMe(p){
   $('#meSettings',p).onclick=()=>{ haptic(5); pushSettings(); };
   wireScroll($('#meScroll',p), null);
   attachPTR($('#meScroll',p), p, refreshMe);
+  $('#meScroll',p).addEventListener('scroll',meFillCheck,{passive:true});   /* v14.24: older posts near the bottom */
   renderMe();
 }
 function renderMe(){
@@ -7726,7 +7729,6 @@ function renderMe(){
   const u=S.users.me;
   const mine=S.posts.filter(p=>p.u==='me');
   if(meTab!=='posts' && meTab!=='media') meTab='posts';
-  const mediaCount=profileMediaItems(mine).length;
   host.innerHTML=`
     <div class="banner" style="${bannerCSS(u)}"></div>
     <div class="prof under xprof${q?' noanim':''}">
@@ -7743,11 +7745,12 @@ function renderMe(){
       ${followCountsHTML(u)}
     </div>
     <div class="utabs" id="meTabs">
-      <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${mine.length}</small></button>
-      <button class="utab${meTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${mediaCount}</small></button>
+      <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small id="meCountPosts">${mePostsTotal(mine)}</small></button>
+      <button class="utab${meTab==='media'?' on':''}" data-ut="media">画像・動画</button>
       <div class="uind" id="meInd"></div>
     </div>
-    <div style="padding:6px 12px 0" id="meList"></div>`;
+    <div style="padding:6px 12px 0" id="meList"></div>
+    <div class="search-foot" id="meFoot"></div>`;
   $('#editProf').onclick=()=>pushEdit();
   $('#meFavList').onclick=()=>{ haptic(5); pushFollowList('me','fav'); };
   $$('#meTabs .utab').forEach(b=>b.addEventListener('click',()=>{
@@ -7775,6 +7778,9 @@ function renderMe(){
     box.onclick=onPostClick;
     wireCarousels(document);
     wireFeedMediaStability(box);
+    ME_SHOWN=new Set(mine.map(p=>String(p.id)));
+    paintMeFoot();
+    raf(meFillCheck);
   }
 }
 function moveU(tabs, ind, animate=true){
@@ -13696,8 +13702,149 @@ async function refreshChats(){
   }
 }
 async function refreshMe(){
-  if(CLOUD.enabled) await cloudReloadAll(false,false);
+  if(CLOUD.enabled){
+    await cloudReloadAll(false,false);
+    await cloudRefreshMePosts({force:true});
+  }
   else quiet(()=>renderMe());
+}
+/* v14.24: my own posts on the me tab, loaded the way common social apps do it.
+   - after start-up, the newest page (30) loads in the background
+   - opening the me tab shows what is here at once and fetches the newest page again
+     (not again within 5 s); pull-to-refresh always fetches it
+   - scrolling near the bottom loads the next 30 older ones (the 画像・動画 tab too)
+   - 投稿 N is the total from the server
+   Posts added here are profileOnly, so they never go into the Home feed. */
+const ME_PAGE=30;
+const ME_FEED={cursor:null,done:false,loading:false,failed:false,total:null,totalBase:0,syncedAt:0,sync:null};
+let ME_SHOWN=new Set();   /* post ids the me list has on screen, so a later page only adds new ones */
+function meCloudPosts(){ return S.posts.filter(p=>p.u==='me' && p.cloud && !p.pending && !p.failed); }
+/* the server total, kept right while I post or delete: the count at fetch time
+   minus what was loaded then, plus what is loaded now */
+function mePostsTotal(mine){
+  if(!CLOUD.enabled || ME_FEED.total==null) return mine.length;
+  return mine.length + Math.max(0, ME_FEED.total - ME_FEED.totalBase);
+}
+async function cloudFetchMyPostsPage(before){
+  let qb=CLOUD.client.from('posts').select('*').eq('author_id',CLOUD.userId)
+    .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(ME_PAGE);
+  if(before) qb=qb.or(`created_at.lt."${before.ts}",and(created_at.eq."${before.ts}",id.lt.${before.id})`);
+  return cloudRows(qb);
+}
+/* rows I don't have yet are added as profileOnly; returns the post objects of the page */
+async function cloudAddMyPostRows(rows){
+  const unknown=rows.filter(r=>!S.posts.some(p=>p.id===r.id));
+  if(unknown.length){
+    const got=await cloudAddPostRows(unknown);
+    got.forEach(p=>{ p.profileOnly=true; });
+  }
+  return rows.map(r=>S.posts.find(p=>p.id===r.id)).filter(Boolean);
+}
+function meSetCursor(rows){
+  if(!rows.length) return;
+  const last=rows[rows.length-1];
+  const lastTs=new Date(last.created_at).getTime();
+  if(!ME_FEED.cursor || lastTs<ME_FEED.cursor.ms) ME_FEED.cursor={ts:last.created_at,id:last.id,ms:lastTs};
+}
+/* the newest page: drop what is gone, update what changed, add what is new */
+function cloudRefreshMePosts({force=false,quiet=false}={}){
+  if(!CLOUD.enabled || !CLOUD.userId) return Promise.resolve();
+  if(ME_FEED.sync) return ME_FEED.sync;
+  if(!force && Date.now()-ME_FEED.syncedAt<5000) return Promise.resolve();   /* tab tapped again right away */
+  const sig=()=>JSON.stringify(S.posts.filter(p=>p.u==='me')
+    .map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])
+    .concat([[mePostsTotal(S.posts.filter(p=>p.u==='me'))]]));
+  const before=sig();
+  ME_FEED.sync=(async()=>{
+    const sb=CLOUD.client, me=CLOUD.userId;
+    const [rows,countRes]=await Promise.all([
+      cloudFetchMyPostsPage(null),
+      sb.from('posts').select('id',{count:'exact',head:true}).eq('author_id',me)
+    ]);
+    if(countRes.error) throw countRes.error;
+    const got=new Set(rows.map(r=>r.id));
+    const full=rows.length>=ME_PAGE;
+    const oldestMs=full ? new Date(rows[rows.length-1].created_at).getTime() : 0;
+    cloudDropPosts(meCloudPosts().filter(p=>!got.has(p.id) && (p.ts||0)>=oldestMs).map(p=>p.id));
+    rows.forEach(r=>{ const p=S.posts.find(x=>x.id===r.id); if(p){ p.arch=!!r.archived; p.t=r.body||''; p.audience=['followers','friends'].includes(r.audience)?r.audience:''; } });
+    const page=await cloudAddMyPostRows(rows);
+    /* numbers for the page (the newly added ones already have theirs) */
+    const ids=page.map(p=>p.id);
+    if(ids.length){
+      const [likes,reps]=await Promise.all([
+        cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',ids)),
+        cloudRows(sb.from('replies').select('post_id').in('post_id',ids))
+      ]);
+      const lc=new Map(), mine=new Set(), rc=new Map();
+      likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
+      reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
+      page.forEach(p=>{ p.likes=lc.get(p.id)||0; p.liked=mine.has(p.id); p.replies=rc.get(p.id)||0; });
+    }
+    meSetCursor(rows);
+    if(!full) ME_FEED.done=true;
+    ME_FEED.total=countRes.count??null;
+    ME_FEED.totalBase=meCloudPosts().length;
+    if(S.users.me) S.users.me.posts=ME_FEED.total??S.users.me.posts;
+  })()
+    .then(()=>{ if(S.tab==='me' && sig()!==before) QUIET_renderMe(); })
+    .catch(e=>{ if(force && !quiet) cloudErr('refresh my posts',e); else console.warn('[iroha cloud] my posts',e); })
+    .finally(()=>{ ME_FEED.sync=null; ME_FEED.syncedAt=Date.now(); if(S.tab==='me'){ paintMeFoot(); raf(meFillCheck); } });
+  return ME_FEED.sync;
+}
+function QUIET_renderMe(){ quiet(()=>renderMe()); }
+/* the next 30 older ones, added under what is on screen */
+async function cloudLoadOlderMePosts(){
+  if(!CLOUD.enabled || ME_FEED.loading || ME_FEED.done || ME_FEED.failed || !ME_FEED.cursor || ME_FEED.sync) return;
+  ME_FEED.loading=true; paintMeFoot();
+  try{
+    const rows=await cloudFetchMyPostsPage(ME_FEED.cursor);
+    const had=meCloudPosts().length;
+    const page=await cloudAddMyPostRows(rows);
+    /* the ones just loaded were already in the server total */
+    ME_FEED.totalBase+=Math.max(0, meCloudPosts().length-had);
+    meSetCursor(rows);
+    if(rows.length<ME_PAGE) ME_FEED.done=true;
+    ME_FEED.loading=false;
+    meAppendPosts(page);
+  }catch(e){
+    ME_FEED.loading=false; ME_FEED.failed=true;
+    cloudErr('older my posts',e);
+  }
+  paintMeFoot();
+  raf(meFillCheck);
+}
+function meAppendPosts(page){
+  const box=$('#meList');
+  if(S.tab!=='me' || !box) return;
+  const add=page.filter(p=>!ME_SHOWN.has(String(p.id)) && !(p.arch && p.u!=='me'));
+  if(!add.length) return;
+  if(meTab==='posts'){
+    if(box.querySelector('.empty')){ QUIET_renderMe(); return; }
+    box.insertAdjacentHTML('beforeend',add.map(p=>miniPost(p)).join(''));
+  }else{
+    const tiles=searchMediaTilesHTML(add);
+    const track=box.querySelector('.pgrid .mstrip-track');
+    if(tiles && !track){ QUIET_renderMe(); return; }
+    if(tiles) track.insertAdjacentHTML('beforeend',tiles);
+  }
+  add.forEach(p=>ME_SHOWN.add(String(p.id)));
+  wireCarousels(box);
+  wireFeedMediaStability(box);
+  const c=$('#meCountPosts'); if(c) c.textContent=mePostsTotal(S.posts.filter(p=>p.u==='me'));
+}
+function paintMeFoot(){
+  const foot=$('#meFoot'); if(!foot) return;
+  if(!CLOUD.enabled){ foot.innerHTML=''; return; }
+  if(ME_FEED.loading) foot.innerHTML=`<div class="search-more">読み込んでいます…</div>`;
+  else if(ME_FEED.failed) foot.innerHTML=`<button class="search-more search-retry" type="button">読み込めませんでした。もう一度読み込む</button>`;
+  else foot.innerHTML='';
+  const retry=foot.querySelector('.search-retry');
+  if(retry) retry.onclick=()=>{ haptic(5); ME_FEED.failed=false; cloudLoadOlderMePosts(); };
+}
+function meFillCheck(){
+  if(S.tab!=='me' || !CLOUD.enabled) return;
+  const sc=$('#meScroll'); if(!sc || !sc.isConnected) return;
+  if(sc.scrollHeight-sc.scrollTop-sc.clientHeight<600) cloudLoadOlderMePosts();
 }
 
 /* =========================================================
@@ -14082,7 +14229,11 @@ async function boot(){
         CLOUD.postsInitialLoading=false;
         if($('#feed')) renderFeed(false);
       })
-      .finally(()=>{ CLOUD.initialSyncPromise=null; });
+      .finally(()=>{
+        CLOUD.initialSyncPromise=null;
+        /* v14.24: my own first page in the background, so the me tab is ready when opened */
+        cloudRefreshMePosts({force:true,quiet:true});
+      });
 
     pushRefresh();                     /* renewals happen quietly in the browser */
     /* v14.13: a push is checked with the light check; it reloads in full only if
