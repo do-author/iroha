@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.31';
+const APP_VER='14.32';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4902,15 +4902,8 @@ async function cloudRefreshPostReplies(p){
   }
 
   const replyIds=rows.map(r=>r.id);
-  const replyLikes=replyIds.length
-    ? await cloudRows(sb.from('reply_likes').select('*').in('reply_id',replyIds))
-    : [];
-
-  const likesByReply=new Map(), myReplyLikes=new Set();
-  replyLikes.forEach(x=>{
-    likesByReply.set(x.reply_id,(likesByReply.get(x.reply_id)||0)+1);
-    if(x.user_id===me) myReplyLikes.add(x.reply_id);
-  });
+  /* v14.32: 100 ids a request; a like I am still sending is kept */
+  const replyLike=cloudReplyLikeIndex(await cloudReplyLikeRows(replyIds));
 
   const reps=[];
   for(const row of rows){
@@ -4922,8 +4915,7 @@ async function cloudRefreshPostReplies(p){
       pr:row.parent_reply_id||null,
       media:await cloudHydrateMedia(row.media),
       ts:new Date(row.created_at).getTime(),
-      likes:likesByReply.get(row.id)||0,
-      liked:myReplyLikes.has(row.id),
+      ...replyLike(row.id),
       cloud:true
     });
   }
@@ -4954,6 +4946,97 @@ function cloudApplyPostLikes(p,rows){
     else CLOUD.goneLikes.add(`${p.id}:${n.u}`);
   });
   return changed;
+}
+
+/* v14.32: one way to write the server's numbers into a post, used by the light
+   check, Home pull-to-refresh and both profile screens, so every screen shows the
+   same numbers: likes (cloudApplyPostLikes: my like in flight is kept, withdrawn
+   like notifications follow), replies the server no longer has (dropped from every
+   screen), and the reply count (the server's replies that are not gone or being
+   deleted, plus mine still being sent). The post's cards are repainted only if a
+   number changed. Returns {changed, added}; added: the server has replies this
+   device has not loaded yet. */
+function cloudApplyServerCounts(p,likeRows,replyIds){
+  let changed=cloudApplyPostLikes(p,likeRows);
+  const server=new Set((replyIds||[]).map(String));
+  const local=(p.rep||[]).filter(r=>r.cloud && r.id && !REPLY_DELETING.has(r.id));
+  local.filter(r=>!server.has(String(r.id))).forEach(r=>cloudMarkReplyGone(r.id));
+  const localIds=new Set(local.map(r=>String(r.id)));
+  const added=[...server].some(x=>!localIds.has(x) && !CLOUD.goneReplies.has(x));
+  const sending=(p.rep||[]).filter(r=>(!r.cloud || r.pending) && !server.has(String(r.id))).length;
+  const count=[...server].filter(x=>!CLOUD.goneReplies.has(x) && !REPLY_DELETING.has(x)).length+sending;
+  if(p.replies!==count){ p.replies=count; changed=true; }
+  if(changed) syncCard(p);
+  return {changed,added};
+}
+function cloudGroupBy(rows,key){
+  const m=new Map();
+  rows.forEach(r=>{ if(!m.has(r[key])) m.set(r[key],[]); m.get(r[key]).push(r); });
+  return m;
+}
+async function cloudCount(q){ const r=await q; if(r.error) throw r.error; return r.count??0; }
+/* v14.32: reply likes for any number of replies (100 ids a request, so the URL stays short) */
+async function cloudReplyLikeRows(ids){
+  const list=[...new Set((ids||[]).filter(Boolean))];
+  if(!list.length) return [];
+  const chunks=[]; for(let i=0;i<list.length;i+=100) chunks.push(list.slice(i,i+100));
+  const pages=await cloudMapLimit(chunks,4,c=>cloudRows(CLOUD.client.from('reply_likes').select('reply_id,user_id').in('reply_id',c)));
+  return pages.flat();
+}
+/* replies whose like I am still sending: what the screen shows now (as for posts,
+   so a fetch arriving meanwhile does not flip the heart back) */
+function cloudBusyReplyLikes(){
+  const now=Date.now(), out=new Map();
+  for(const [k,until] of CLOUD.likeBusy){
+    if(!String(k).startsWith('r:') || now>=until) continue;
+    const id=String(k).slice(2);
+    for(const p of S.posts){
+      const r=p.rep?.find(x=>String(x.id)===id);
+      if(r){ out.set(id,{likes:r.likes||0,liked:!!r.liked}); break; }
+    }
+  }
+  return out;
+}
+/* reply_likes rows → id => {likes, liked} */
+function cloudReplyLikeIndex(rows){
+  const me=CLOUD.userId, count=new Map(), mine=new Set();
+  rows.forEach(x=>{ const k=String(x.reply_id); count.set(k,(count.get(k)||0)+1); if(x.user_id===me) mine.add(k); });
+  const busy=cloudBusyReplyLikes();
+  return id=>{ const k=String(id); return busy.get(k) || {likes:count.get(k)||0, liked:mine.has(k)}; };
+}
+/* v14.32: someone's post count on their profile is the server's total (the posts I
+   may see, archived ones left out), fetched when the profile opens or is pulled.
+   Background reloads count only their own snapshot (u.posts) and leave it alone. */
+function profilePostCount(u){
+  if(!u) return 0;
+  if(u.id==='me') return mePostsTotal(S.posts.filter(p=>p.u==='me'));
+  return CLOUD.enabled && u.postsTotal!=null ? u.postsTotal : (u.posts||0);
+}
+/* their posts changed here (a post gone, a new one loaded): ask for the total again,
+   for people whose total is known, and write it into their open profiles */
+const POST_TOTALS={want:new Set(),timer:0};
+function cloudQueuePostTotals(uids){
+  if(!CLOUD.enabled) return;
+  const now=Date.now();
+  (uids||[]).forEach(uid=>{
+    const u=S.users[uid];
+    if(u && uid!=='me' && u.postsTotal!=null && now-(u.postsTotalAt||0)>3000) POST_TOTALS.want.add(uid);
+  });
+  if(!POST_TOTALS.want.size || POST_TOTALS.timer) return;
+  POST_TOTALS.timer=setTimeout(async()=>{
+    POST_TOTALS.timer=0;
+    const list=[...POST_TOTALS.want]; POST_TOTALS.want.clear();
+    await cloudMapLimit(list,4,async uid=>{
+      const cid=cloudKey(uid), u=S.users[uid]; if(!cid || !u) return;
+      try{
+        u.postsTotal=await cloudCount(CLOUD.client.from('posts').select('id',{count:'exact',head:true}).eq('author_id',cid).eq('archived',false));
+        u.postsTotalAt=Date.now();
+        if(S.blocked.includes(uid)) return;
+        document.querySelectorAll(`.screen.xprof-screen[data-owner="${CSS.escape(uid)}"] #pfTabs [data-ut="posts"] small`)
+          .forEach(x=>{ x.textContent=u.postsTotal; });
+      }catch(e){ console.warn('[iroha cloud] post total',e); }
+    });
+  },500);
 }
 
 /* Supabaseの定期確認で、実データが変わっていないならDOMを作り直さない。 */
@@ -5091,12 +5174,8 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
       cloudRows(sb.from('post_likes').select('*').in('post_id',postIds)),
       cloudRows(sb.from('replies').select('*').in('post_id',postIds).order('created_at',{ascending:true}))
     ]):[[],[]];
-    const replyIds=replies.map(r=>r.id);
-    const replyLikes=replyIds.length?await cloudRows(sb.from('reply_likes').select('*').in('reply_id',replyIds)):[];
     const likesByPost=new Map(), myPostLikes=new Set();
     postLikes.forEach(x=>{ likesByPost.set(x.post_id,(likesByPost.get(x.post_id)||0)+1); if(x.user_id===me) myPostLikes.add(x.post_id); });
-    const likesByReply=new Map(), myReplyLikes=new Set();
-    replyLikes.forEach(x=>{ likesByReply.set(x.reply_id,(likesByReply.get(x.reply_id)||0)+1); if(x.user_id===me) myReplyLikes.add(x.reply_id); });
     /* a reply of mine may live on a post beyond the timeline window;
        fetch those parents so the profile's 返信 tab is never short */
     const mineReplies=await cloudRows(
@@ -5111,6 +5190,9 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
         extraReps=await cloudRows(sb.from('replies').select('*').in('post_id',extraIds).order('created_at',{ascending:true}));
       }
     }
+    /* v14.32: likes of every reply here, the parents' replies above included
+       (they were left at 0), 100 ids a request; a like I am still sending is kept */
+    const replyLike=cloudReplyLikeIndex(await cloudReplyLikeRows([...replies,...extraReps].map(r=>r.id)));
     /* v14.9: people who only appear further in (repliers, @-mentions, the parents
        above, and — on the home-first path — DM peers and notification actors) */
     await loadProfiles([
@@ -5125,14 +5207,14 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     for(const r of replies){
       const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
         media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
-        likes:likesByReply.get(r.id)||0,liked:myReplyLikes.has(r.id),cloud:true};
+        ...replyLike(r.id),cloud:true};
       if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
       if(S.users[rr.u]) S.users[rr.u].replies=(S.users[rr.u].replies||0)+1;
     }
     for(const r of extraReps){
       const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
         media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
-        likes:0,liked:false,cloud:true};
+        ...replyLike(r.id),cloud:true};
       if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
     }
     if(extra.length) posts=posts.concat(extra);
@@ -5485,7 +5567,9 @@ function cloudVisiblePostIds(){
 function cloudDropPosts(ids){
   if(!ids.length) return;
   const g=new Set(ids.map(String));
+  const authors=[...new Set(S.posts.filter(p=>g.has(String(p.id))).map(p=>p.u))];
   S.posts=S.posts.filter(p=>!g.has(String(p.id)));
+  cloudQueuePostTotals(authors);   /* v14.32: their profile's post count */
   g.forEach(id=>document.querySelectorAll(`.card[data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
   if($('#feed') && !$('#feed [data-post]')) quiet(()=>renderFeed(false));   /* the empty state */
   scheduleHomeWarmCacheSave();
@@ -5612,18 +5696,9 @@ async function cloudPollDiff(){
         const p=S.posts.find(x=>x.id===id); if(!p) continue;
         /* v14.14: a deleted post's card leaves the screen at once */
         if(!alive.has(id)){ gonePosts.push(id); continue; }
-        let changed=cloudApplyPostLikes(p,likesBy.get(id)||[]);
-        const server=new Set((repsBy.get(id)||[]).map(r=>String(r.id)));
-        const local=(p.rep||[]).filter(r=>r.cloud && r.id && !REPLY_DELETING.has(r.id));
-        local.filter(r=>!server.has(String(r.id))).forEach(r=>cloudMarkReplyGone(r.id));
-        const localIds=new Set(local.map(r=>String(r.id)));
-        const added=[...server].some(x=>!localIds.has(x) && !CLOUD.goneReplies.has(x));
-        /* v14.14: the reply number is right at once, even before the bodies come
-           (my replies still being sent are counted too) */
-        const sending=(p.rep||[]).filter(r=>(!r.cloud || r.pending) && !server.has(String(r.id))).length;
-        const count=[...server].filter(x=>!CLOUD.goneReplies.has(x) && !REPLY_DELETING.has(x)).length+sending;
-        if(p.replies!==count){ p.replies=count; changed=true; }
-        if(changed) syncCard(p);
+        /* v14.14: the reply number is right at once, even before the bodies come.
+           v14.32: the same helper as pull-to-refresh and the profile screens */
+        const {added}=cloudApplyServerCounts(p,likesBy.get(id)||[],(repsBy.get(id)||[]).map(r=>r.id));
         /* an open post detail fetches its own replies below */
         if(added && !$(`.screen[data-post="${id}"]`)) refetch.push(p);
       }
@@ -6491,8 +6566,13 @@ async function cloudDeleteReply(r){
 }
 async function cloudSetReplyLike(r){
   if(!CLOUD.enabled||!r.id) return;
-  const q=r.liked?CLOUD.client.from('reply_likes').upsert({reply_id:r.id,user_id:CLOUD.userId},{onConflict:'reply_id,user_id'}):CLOUD.client.from('reply_likes').delete().eq('reply_id',r.id).eq('user_id',CLOUD.userId);
-  const z=await q; if(z.error) throw z.error;
+  /* v14.32: as for posts, a fetch must not undo the tap while it is on its way */
+  const key='r:'+r.id;
+  CLOUD.likeBusy.set(key,Infinity);
+  try{
+    const q=r.liked?CLOUD.client.from('reply_likes').upsert({reply_id:r.id,user_id:CLOUD.userId},{onConflict:'reply_id,user_id'}):CLOUD.client.from('reply_likes').delete().eq('reply_id',r.id).eq('user_id',CLOUD.userId);
+    const z=await q; if(z.error) throw z.error;
+  }finally{ CLOUD.likeBusy.set(key,Date.now()+2000); }
 }
 async function cloudSaveProfile(u){
   if(!CLOUD.enabled) return;
@@ -8592,7 +8672,7 @@ function pushProfile(uid){
         </div>`}
       </div>
       <div class="utabs" id="pfTabs">
-        <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:(u.posts||0)}</small></button>
+        <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:profilePostCount(u)}</small></button>
         <button class="utab${profTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${profileMediaItems(mine).length}</small></button>
         <div class="uind" id="pfInd"></div>
       </div>
@@ -8684,7 +8764,7 @@ function pushProfile(uid){
     const profileSig=()=>{
       const x=S.users[uid]||u;
       return JSON.stringify([x.name,x.handle,x.bio,x.av,x.gender,x.img||'',x.banner||'',x.isActive!==false,
-        !!x.following,!!x.followsMe,!!x.fav,
+        !!x.following,!!x.followsMe,!!x.fav,x.postsTotal??null,
         followListUids(uid,'following').length,followListUids(uid,'followers').length,
         S.posts.filter(p=>p.u===uid).map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])]);
     };
@@ -8711,12 +8791,15 @@ function pushProfile(uid){
 async function cloudRefreshProfile(uid){
   const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
   if(!cid) return;
-  const [profRows,followRows,postRows]=await Promise.all([
+  const [profRows,followRows,postRows,postTotal]=await Promise.all([
     cloudRows(sb.from('profiles').select('*').eq('id',cid)),
     cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').or(`follower_id.eq.${cid},followee_id.eq.${cid}`)),
-    cloudRows(sb.from('posts').select('*').eq('author_id',cid).order('created_at',{ascending:false}).limit(100))
+    cloudRows(sb.from('posts').select('*').eq('author_id',cid).order('created_at',{ascending:false}).limit(100)),
+    /* v14.32: the post count is the server's total, not what happened to be loaded */
+    cloudCount(sb.from('posts').select('id',{count:'exact',head:true}).eq('author_id',cid).eq('archived',false))
   ]);
   const u=S.users[uid];
+  if(u){ u.postsTotal=postTotal; u.postsTotalAt=Date.now(); }
   const pr=profRows[0];
   if(u && pr){
     Object.assign(u,{name:pr.name,handle:pr.handle,bio:pr.bio||'',av:pr.av||'stone',gender:pr.gender||'secret',
@@ -8740,11 +8823,7 @@ async function cloudRefreshProfile(uid){
   const got=new Set(postRows.map(r=>r.id));
   const oldestTs=postRows.length>=100 ? new Date(postRows[postRows.length-1].created_at).getTime() : 0;
   const gone=S.posts.filter(p=>p.u===uid && p.cloud && !p.pending && !p.failed && !got.has(p.id) && (p.ts||0)>=oldestTs).map(p=>p.id);
-  if(gone.length){
-    const g=new Set(gone);
-    S.posts=S.posts.filter(p=>!g.has(p.id));
-    gone.forEach(id=>document.querySelectorAll(`#feed [data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
-  }
+  cloudDropPosts(gone);   /* v14.32: from every screen (Home, post detail, 通知, the warm cache) */
   postRows.forEach(r=>{ const p=S.posts.find(x=>x.id===r.id); if(p){ p.arch=!!r.archived; p.t=r.body||''; p.audience=['followers','friends'].includes(r.audience)?r.audience:''; } });
   const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
   const added=await cloudAddPostRows(postRows.filter(r=>!known.has(r.id)));
@@ -8758,14 +8837,12 @@ async function cloudRefreshProfile(uid){
     const all=async make=>(await Promise.all(chunks.map(c=>cloudRows(make(c))))).flat();
     const [likes,reps]=await Promise.all([
       all(c=>sb.from('post_likes').select('post_id,user_id').in('post_id',c)),
-      all(c=>sb.from('replies').select('post_id').in('post_id',c))
+      all(c=>sb.from('replies').select('id,post_id').in('post_id',c))
     ]);
-    const lc=new Map(), mine=new Set(), rc=new Map();
-    likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
-    reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
-    ids.forEach(id=>{ const p=S.posts.find(x=>x.id===id); if(!p) return; p.likes=lc.get(id)||0; p.liked=mine.has(id); p.replies=rc.get(id)||0; });
+    /* v14.32: the same helper as Home, so the Home card and this list agree */
+    const likesBy=cloudGroupBy(likes,'post_id'), repsBy=cloudGroupBy(reps,'post_id');
+    ids.forEach(id=>{ const p=S.posts.find(x=>x.id===id); if(p) cloudApplyServerCounts(p,likesBy.get(id)||[],(repsBy.get(id)||[]).map(r=>r.id)); });
   }
-  if(u) u.posts=postRows.filter(r=>!r.archived).length;
 }
 
 /* =========================================================
@@ -14311,12 +14388,14 @@ async function cloudAddPostRows(rows){
     cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',ids)),
     cloudRows(sb.from('replies').select('*').in('post_id',ids).order('created_at',{ascending:true}))
   ]);
+  /* v14.32: the replies' likes too (they were left at 0 until post detail opened) */
+  const replyLike=cloudReplyLikeIndex(await cloudReplyLikeRows(reps.map(r=>r.id)));
   const likeCount=new Map(), myLikes=new Set();
   likes.forEach(x=>{ likeCount.set(x.post_id,(likeCount.get(x.post_id)||0)+1); if(x.user_id===me) myLikes.add(x.post_id); });
   const repsByPost=new Map();
   for(const r of reps){
     const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
-      media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),likes:0,liked:false,cloud:true};
+      media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),...replyLike(r.id),cloud:true};
     if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]);
     repsByPost.get(r.post_id).push(rr);
   }
@@ -14339,6 +14418,7 @@ async function cloudAddPostRows(rows){
   S.posts=S.posts.filter(x=>!(x.profileOnly && fresh.some(p=>p.id===x.id)));
   S.posts.unshift(...fresh);
   S.posts.sort((a,b)=>(b.ts||0)-(a.ts||0));
+  cloudQueuePostTotals([...new Set(added.map(p=>p.u))]);   /* v14.32: their profile's post count */
   return fresh;
 }
 /* Posts already on screen: drop the ones that were deleted (or are no longer
@@ -14354,7 +14434,7 @@ async function cloudRefreshVisibleCounts(){
   const [alive,likes,reps]=await Promise.all([
     all(c=>sb.from('posts').select('id,archived,author_id').in('id',c)),
     all(c=>sb.from('post_likes').select('post_id,user_id').in('post_id',c)),
-    all(c=>sb.from('replies').select('post_id').in('post_id',c))
+    all(c=>sb.from('replies').select('id,post_id').in('post_id',c))
   ]);
   const still=new Map(alive.map(r=>[r.id,r]));
   const gone=ids.filter(id=>{
@@ -14364,15 +14444,10 @@ async function cloudRefreshVisibleCounts(){
   /* v14.16: the same helpers as the light check (cloudPollDiff), so pull-to-refresh
      and the periodic check drop posts and set numbers in exactly the same way */
   cloudDropPosts(gone);
-  const likesBy=new Map(), rc=new Map();
-  likes.forEach(x=>{ if(!likesBy.has(x.post_id)) likesBy.set(x.post_id,[]); likesBy.get(x.post_id).push(x); });
-  reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
+  const likesBy=cloudGroupBy(likes,'post_id'), repsBy=cloudGroupBy(reps,'post_id');
   ids.filter(id=>still.has(id) && !gone.includes(id)).forEach(id=>{
     const p=S.posts.find(x=>x.id===id); if(!p) return;
-    let changed=cloudApplyPostLikes(p,likesBy.get(id)||[]);
-    const R=rc.get(id)||0;
-    if(p.replies!==R){ p.replies=R; changed=true; }
-    if(changed) syncCard(p);
+    cloudApplyServerCounts(p,likesBy.get(id)||[],(repsBy.get(id)||[]).map(r=>r.id));
   });
 }
 /* お気に入り / 新着 / フォロー中: the list comes from the server, not from whatever
@@ -14407,11 +14482,7 @@ async function cloudSyncFilter(f){
   const scope=authors?new Set(authors):null;
   const gone=S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed && p.u!=='me' &&
     (!scope || scope.has(p.u)) && (p.ts||0)>=oldestTs && !got.has(p.id)).map(p=>p.id);
-  if(gone.length){
-    const g=new Set(gone);
-    S.posts=S.posts.filter(p=>!g.has(p.id));
-    gone.forEach(id=>document.querySelectorAll(`#feed [data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
-  }
+  cloudDropPosts(gone);   /* v14.32: from every screen, the same as everywhere else */
   /* add: what the server has and we do not */
   const known=new Set(S.posts.filter(p=>p.cloud && !p.profileOnly).map(p=>p.id));
   const added=await cloudAddPostRows(rows.filter(r=>!known.has(r.id)));
@@ -14557,12 +14628,11 @@ function cloudRefreshMePosts({force=false,quiet=false}={}){
     if(ids.length){
       const [likes,reps]=await Promise.all([
         cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',ids)),
-        cloudRows(sb.from('replies').select('post_id').in('post_id',ids))
+        cloudRows(sb.from('replies').select('id,post_id').in('post_id',ids))
       ]);
-      const lc=new Map(), mine=new Set(), rc=new Map();
-      likes.forEach(x=>{ lc.set(x.post_id,(lc.get(x.post_id)||0)+1); if(x.user_id===me) mine.add(x.post_id); });
-      reps.forEach(x=>rc.set(x.post_id,(rc.get(x.post_id)||0)+1));
-      page.forEach(p=>{ p.likes=lc.get(p.id)||0; p.liked=mine.has(p.id); p.replies=rc.get(p.id)||0; });
+      /* v14.32: the same helper as Home and the other profiles */
+      const likesBy=cloudGroupBy(likes,'post_id'), repsBy=cloudGroupBy(reps,'post_id');
+      page.forEach(p=>cloudApplyServerCounts(p,likesBy.get(p.id)||[],(repsBy.get(p.id)||[]).map(r=>r.id)));
     }
     meSetCursor(rows);
     if(!full) ME_FEED.done=true;
