@@ -2233,6 +2233,19 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   padding:12px;
   font-size:13.5px;
 }
+/* v15.1: birthday (three selects: year / month / day) */
+.birth-pick{display:flex; gap:8px; margin-top:9px}
+.birth-pick select{
+  flex:1 1 0; min-width:0; height:46px; padding:0 10px;
+  border:1.5px solid var(--line); border-radius:12px; background:var(--field);
+  color:var(--ink); font:inherit; font-size:15.5px; font-weight:700;
+  -webkit-appearance:none; appearance:none; text-align:center; text-align-last:center;
+}
+.birth-pick select:first-child{flex-basis:1.5em; flex-grow:1.5}
+.birth-pick select:focus-visible{border-color:var(--ink)}
+.birth-err{margin:8px 2px 0; font-size:12px; font-weight:800; color:#E0245E; line-height:1.6}
+.birth-gate h1{margin-bottom:12px}
+.birth-gate .lead-l{margin:0 0 24px; font-size:13px; color:var(--ink-3); font-weight:600; line-height:1.8}
 .first-setup.busy{pointer-events:none}
 .first-setup.busy .bigbtn,.first-setup.busy .textlink{opacity:.48}
 .first-setup.busy .bigbtn::after{
@@ -4024,7 +4037,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.0';
+const APP_VER='15.1';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4075,6 +4088,9 @@ const CLOUD={
   postChannels:new Map(),
   /* v14.40: my own suspension ({reason, until ms or 0}) or null; see cloudApplySuspension */
   suspension:null, suspensionCheckedAt:0,
+  /* v15.1: birthday chosen in the first setup, saved right before the profile is
+     activated; birthSet: true / false (my row exists or not) / null (not known) */
+  pendingBirth:null, birthSet:null,
   /* v14.38: private Broadcast channels (deletes) and the profile channel */
   userChannel:null, postBc:new Map(), profileChannel:null, profileChannelKey:'', profileChTimer:0,
   /* What this device has learned is gone, shared by post detail and the 通知 tab so
@@ -4807,6 +4823,9 @@ async function cloudEnsureProfile(){
     savePrefs();
     return;
   }
+  /* v15.1: the birthday from the first setup goes first; the server refuses to
+     create an active profile without one (age_required) */
+  if(CLOUD.pendingBirth){ await cloudSaveBirthdate(CLOUD.pendingBirth); CLOUD.pendingBirth=null; }
   let handle=me.handle;
   for(let n=0;n<4;n++){
     const ins=await CLOUD.client.from('profiles').insert({
@@ -5260,6 +5279,112 @@ function showSuspendedNotice(){
   raf(()=>sheet.classList.add('on'));
   $('#suspOk',sheet).onclick=close;
   function close(){ sheet.classList.remove('on'); showScrim(false); setTimeout(()=>sheet.remove(),520); }
+}
+
+/* =========================================================
+   AGE (v15.1): birthday, sql/age-1-birthdates.sql
+   Only people aged 15 or over can start. The birthday is stored where only its
+   owner can read it, through iroha_set_birthdate(); the server decides who is
+   under 18 (iroha_age_group). Nothing else (DMs, search …) depends on it yet.
+   ========================================================= */
+const BIRTH_MIN_AGE=15;
+/* today in Japan time, as the server counts it */
+function jstToday(){ const d=new Date(Date.now()+9*3600e3); return {y:d.getUTCFullYear(), m:d.getUTCMonth()+1, d:d.getUTCDate()}; }
+function ageOn(y,m,d){
+  const t=jstToday();
+  return t.y-y-((t.m<m || (t.m===m && t.d<d))?1:0);
+}
+function birthPickerHTML(){
+  const t=jstToday();
+  const years=Array.from({length:121},(_,i)=>t.y-i);
+  return `<div class="birth-pick">
+    <select data-bp="y" aria-label="年"><option value="">年</option>${years.map(y=>`<option value="${y}">${y}年</option>`).join('')}</select>
+    <select data-bp="m" aria-label="月"><option value="">月</option>${Array.from({length:12},(_,i)=>`<option value="${i+1}">${i+1}月</option>`).join('')}</select>
+    <select data-bp="d" aria-label="日"><option value="">日</option>${Array.from({length:31},(_,i)=>`<option value="${i+1}">${i+1}日</option>`).join('')}</select>
+  </div>`;
+}
+/* {ok, date:'YYYY-MM-DD'} or {ok:false, msg} for the picker inside root */
+function readBirthPicker(root){
+  const v=k=>Number(root.querySelector(`[data-bp="${k}"]`)?.value||0);
+  const y=v('y'), m=v('m'), d=v('d');
+  if(!y || !m || !d) return {ok:false, msg:'生年月日を選んでください'};
+  const dt=new Date(Date.UTC(y,m-1,d));
+  if(dt.getUTCMonth()!==m-1 || dt.getUTCDate()!==d) return {ok:false, msg:'正しい日付を選んでください'};
+  const t=jstToday();
+  if(y>t.y || (y===t.y && (m>t.m || (m===t.m && d>t.d)))) return {ok:false, msg:'正しい日付を選んでください'};
+  if(ageOn(y,m,d)<BIRTH_MIN_AGE) return {ok:false, msg:'irohaは15歳以上の方のみご利用いただけます'};
+  return {ok:true, date:`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`};
+}
+/* saves my birthday; throws Error('under_15') when the server says so. An older
+   server without the function is let through (the app and the SQL are switched
+   together, and a new user must not be stuck in between). */
+async function cloudSaveBirthdate(date){
+  const r=await CLOUD.client.rpc('iroha_set_birthdate',{p_birth:date});
+  if(r.error){
+    const text=String(r.error.message||''), code=String(r.error.code||'');
+    if(code==='PGRST202' || /could not find the function/i.test(text)){ console.warn('[iroha age] no iroha_set_birthdate yet'); return false; }
+    if(text.includes('birthdate_locked')){ CLOUD.birthSet=true; return true; }   /* already set: keep it */
+    throw r.error;
+  }
+  if(r.data && r.data.ok===false) throw new Error(r.data.reason||'under_15');
+  CLOUD.birthSet=true;
+  syncBirthSetting();
+  return true;
+}
+/* is my birthday registered? null when the server cannot tell (SQL not run yet) */
+async function cloudFetchBirthSet(){
+  if(!CLOUD.enabled || !CLOUD.client || !CLOUD.userId) return null;
+  const q=await CLOUD.client.from('user_birthdates').select('user_id').eq('user_id',CLOUD.userId);
+  if(q.error){ console.warn('[iroha age] birthday check',q.error?.message||q.error); return null; }
+  return (q.data||[]).length>0;
+}
+/* after launch: someone already using iroha without a birthday is asked once */
+async function cloudCheckBirthdate(){
+  if(!CLOUD.enabled || S.users.me?.officialMark) return;
+  const set=await cloudFetchBirthSet();
+  if(set===null) return;
+  CLOUD.birthSet=set;
+  syncBirthSetting();
+  if(!set) openBirthGate();
+}
+function birthSettingLabel(){
+  if(!CLOUD.enabled) return 'デモでは使いません';
+  return CLOUD.birthSet===true ? '登録済み' : CLOUD.birthSet===false ? '未登録' : '確認中';
+}
+function syncBirthSetting(){ const n=$('#birthNow'); if(n) n.textContent=birthSettingLabel(); }
+/* the screen that cannot be skipped: a birthday aged 15 or over, or nothing */
+function openBirthGate(){
+  if($('#birthGate') || $('#firstSetup')) return;
+  const layer=el(`<section class="first-setup birth-gate" id="birthGate" aria-label="生年月日の登録">
+    <div class="first-setup-inner">
+      <div class="first-setup-brand">iroha</div>
+      <h1>生年月日を登録してください</h1>
+      <p class="lead-l">irohaは15歳以上の方のみご利用いただけます。生年月日はほかの人には表示されません。</p>
+      <h4 class="pick-h">birthday</h4>
+      ${birthPickerHTML()}
+      <p class="birth-err" id="gateErr" hidden></p>
+      <button class="bigbtn" id="gateGo">登録する</button>
+    </div>
+  </section>`);
+  $('#app').appendChild(layer);
+  const err=$('#gateErr',layer), go=$('#gateGo',layer);
+  const showErr=m=>{ err.textContent=m; err.hidden=!m; };
+  layer.addEventListener('change',()=>showErr(''));
+  go.onclick=async()=>{
+    const b=readBirthPicker(layer);
+    if(!b.ok){ haptic(8); showErr(b.msg); return; }
+    layer.classList.add('busy'); go.textContent='登録しています';
+    try{
+      await cloudSaveBirthdate(b.date);
+      layer.remove();
+      toast('生年月日を登録しました');
+    }catch(e){
+      layer.classList.remove('busy'); go.textContent='登録する';
+      if(String(e?.message||e).includes('under_15')) showErr('irohaは15歳以上の方のみご利用いただけます');
+      else if(String(e?.message||e).includes('birthdate_invalid')) showErr('正しい日付を選んでください');
+      else cloudErr('birthday',e);
+    }
+  };
 }
 
 const REPORT_REASONS=[
@@ -7227,6 +7352,7 @@ const I = {
   shield:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"><path d="M12 3.2l7.2 2.6v6c0 4.4-3 8-7.2 9.2-4.2-1.2-7.2-4.8-7.2-9.2v-6z"/><path d="M9 12l2.2 2.2L15.3 10"/></svg>',
   eyeoff:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 6.3A9 9 0 0112 6.2c5 0 8.4 5.8 8.4 5.8a15.5 15.5 0 01-3 3.8M6.4 8A15.7 15.7 0 003.6 12s3.4 5.8 8.4 5.8a8.7 8.7 0 003.6-.78"/><path d="M10 10a2.8 2.8 0 004 4"/><path d="M3.5 3.5l17 17"/></svg>',
   ban:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="12" r="8.6"/><path d="M6 6l12 12"/></svg>',
+  cal:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.8" y="5.2" width="16.4" height="15" rx="3"/><path d="M3.8 10h16.4M8.2 3.4v3.4M15.8 3.4v3.4"/></svg>',
   lock:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"><rect x="4.6" y="10.4" width="14.8" height="10" rx="2.8"/><path d="M8.2 10.2V7.8a3.8 3.8 0 017.6 0v2.4"/></svg>',
   belloff:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8.5a6 6 0 00-9.2-5.1M5.5 6.6A6 6 0 006 8.5c0 5-2 6.5-2 6.5h12.6"/><path d="M13.7 20a2 2 0 01-3.4 0"/><path d="M3.5 3.5l17 17"/></svg>',
   doc:'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"><path d="M6 3.4h7.6L18.6 8v12.6H6z"/><path d="M13.4 3.6V8.2h4.8M8.8 12.6h6.4M8.8 16h4.4"/></svg>',
@@ -10988,6 +11114,8 @@ function pushSettings(){
           <span class="sw${S.quiet?' on':''}" id="quietSw"></span></button>
         <button class="gitem" id="stWho"><span class="gi">${I.lock}</span>
           <div class="gt"><b>会話できる相手</b><span id="whoNow">${WHO_OPTS[S.who].label}</span></div><span class="chev">${I.chev}</span></button>
+        <button class="gitem" id="stBirth"><span class="gi">${I.cal}</span>
+          <div class="gt"><b>生年月日</b><span id="birthNow">${birthSettingLabel()}</span></div></button>
         <button class="gitem" id="stBlock"><span class="gi">${I.ban}</span>
           <div class="gt"><b>ブロックしたユーザー</b><span>${S.blocked.length?S.blocked.length+'人をブロック中':'表示と会話を制限します'}</span></div><span class="chev">${I.chev}</span></button>
         <button class="gitem" id="stMute"><span class="gi">${I.eyeoff}</span>
@@ -11196,6 +11324,12 @@ function pushSettings(){
   $('#stBlock',body).onclick=()=>pushBlockList();
   $('#stMute',body).onclick=()=>pushMuteList();
   $('#stWho',body).onclick=()=>pushWhoCanTalk();
+  /* v15.1: the date itself is never shown; not registered yet → the same screen as at launch */
+  $('#stBirth',body).onclick=()=>{
+    haptic(5);
+    if(CLOUD.enabled && CLOUD.birthSet===false) openBirthGate();
+    else if(CLOUD.enabled && CLOUD.birthSet===true) toast('生年月日はほかの人には表示されません');
+  };
   $('#stGuide',body).onclick=()=>pushDoc('コミュニティガイドライン', GUIDE_TEXT);
   $('#stAbout',body).onclick=()=>pushDoc('irohaについて', ABOUT_TEXT());
   syncNotificationSettingsUI(body);
@@ -15351,6 +15485,8 @@ function demoTick(){
    FIRST RUN
    ========================================================= */
 function openFirstSetup(prefill={}){
+  /* v15.1: the birthday is asked unless my row already exists (a returning account) */
+  const askBirth=prefill.askBirth!==false;
   return new Promise(resolve=>{
     const initialName=String(prefill.name && prefill.name!=='ユーザー' ? prefill.name : '').slice(0,10);
     let gender=['male','female','secret'].includes(prefill.gender)?prefill.gender:'secret';
@@ -15373,6 +15509,10 @@ function openFirstSetup(prefill={}){
         </div>
         <p class="hint">「秘密」を選ぶとプロフィールには表示されません</p>
         <p class="hint profile-note">どちらもプロフィールからあとで変更できます</p>
+        ${askBirth?`<h4 class="pick-h">birthday</h4>
+        ${birthPickerHTML()}
+        <p class="hint">irohaは15歳以上の方のみご利用いただけます。生年月日はほかの人には表示されません</p>
+        <p class="birth-err" id="firstBirthErr" hidden></p>`:''}
 
         <button class="bigbtn" id="firstStart">はじめる</button>
         <button class="textlink" id="firstSkip">スキップしてはじめる</button>
@@ -15381,6 +15521,16 @@ function openFirstSetup(prefill={}){
 
     $('#app').appendChild(layer);
     const nm=$('#firstName',layer);
+    /* v15.1: under 15 cannot go on; the birthday can be chosen again right there */
+    const birthErr=$('#firstBirthErr',layer);
+    const birth=()=>{
+      if(!askBirth) return {ok:true, date:null};
+      const b=readBirthPicker(layer);
+      birthErr.textContent=b.ok?'':b.msg; birthErr.hidden=b.ok;
+      if(!b.ok){ haptic(8); birthErr.scrollIntoView({block:'center',behavior:'smooth'}); }
+      return b;
+    };
+    if(birthErr) layer.querySelector('.birth-pick').addEventListener('change',()=>{ birthErr.hidden=true; });
     const start=$('#firstStart',layer);
     const skip=$('#firstSkip',layer);
 
@@ -15422,6 +15572,7 @@ function openFirstSetup(prefill={}){
       const name=nm.value.trim();
       if(!name){ toast('名前を入力してください'); return; }
       if([...name].length>10){ toast('名前は10文字以内にしてください'); return; }
+      const b=birth(); if(!b.ok) return;
 
       layer.classList.add('busy');
       start.textContent='はじめています';
@@ -15432,12 +15583,15 @@ function openFirstSetup(prefill={}){
         layer,
         name,
         gender,
+        birth:b.date,
         skipped:false
       });
     };
 
     skip.onclick=async()=>{
-      
+      /* skipping is for the name and gender only; the birthday is still needed */
+      const b=birth(); if(!b.ok) return;
+
       layer.classList.add('busy');
       start.textContent='はじめています';
 
@@ -15449,6 +15603,7 @@ function openFirstSetup(prefill={}){
         gender:['male','female','secret'].includes(prefill.gender)
           ? prefill.gender
           : 'secret',
+        birth:b.date,
         skipped:true
       });
     };
@@ -15576,8 +15731,17 @@ async function boot(){
           resetRequestedPostsForRestart();
         }
 
+        /* v15.1: a returning (withdrawn) account that already has a birthday is not asked again */
+        let askBirth=true;
+        if(existingProfile && existingSession){
+          try{
+            const q=await cloudClient().from('user_birthdates').select('user_id').eq('user_id',existingSession.user.id);
+            if(!q.error && (q.data||[]).length) askBirth=false;
+          }catch(_){}
+        }
         hideAppLoader(0);
-        firstSetup=await openFirstSetup(existingProfile||{});
+        firstSetup=await openFirstSetup({...(existingProfile||{}), askBirth});
+        if(firstSetup.birth) CLOUD.pendingBirth=firstSetup.birth;
         showAppLoader('接続しています',0);
 
         /* A truly new profile is created only after the user presses a start button. */
@@ -15605,6 +15769,8 @@ async function boot(){
         : {...u,name:firstSetup.name,gender:firstSetup.gender,isActive:true};
 
       try{
+        /* v15.1: the server lets a profile become active only with a birthday aged 15+ */
+        if(CLOUD.pendingBirth){ await cloudSaveBirthdate(CLOUD.pendingBirth); CLOUD.pendingBirth=null; }
         if(!firstSetup.skipped) await cloudSaveProfile(next);
         await cloudSetProfileActive(true);
         Object.assign(u,next);
@@ -15632,6 +15798,8 @@ async function boot(){
   });
   if(CLOUD.enabled){
     cloudStartRealtime();
+    /* v15.1: someone already using iroha is asked for a birthday once */
+    cloudCheckBirthdate().catch(e=>console.warn('[iroha age] check',e));
 
     /* Do not block first paint on the full cloud snapshot. Posts are painted as
        soon as they are ready; the heavier DM history continues afterwards. */
