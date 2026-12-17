@@ -14448,37 +14448,71 @@ function openFirstSetup(prefill={}){
 
 /* =========================================================
    KEYBOARD (v14.26)  —  iOS: when the keyboard opens, Safari pans the whole page up
-   to show the field, so the top bar (返信's キャンセル / 返信, the DM header, the
-   search field) slid off screen. #app is instead sized to the visual viewport
-   (what is really visible above the keyboard): top bars stay where they are and
-   bottom bars (DM / reply input) sit right on the keyboard.
-   - the DM message list keeps its distance from the bottom, so it rises with the input
-   - while it is open the safe-area gap under bottom bars is dropped (the keyboard
-     covers the home indicator) and the tab bar is hidden
-   - the night skies keep their full height, so DM looks the same
+   to show the field, which pushed the top bar off screen. What each screen does:
+   - post composer (#composeM): nothing — it was already fine
+   - reply composer (#replyM): the page is left to pan as iOS wants (no jolt), and
+     only its top bar (キャンセル / 返信) follows the pan, so it stays visible
+   - everything else (DM, search, profile edit, …): #app is sized to the visual
+     viewport (what is visible above the keyboard). Top bars stay put and bottom bars
+     sit on the keyboard. In DM the list is scrolled to the newest message when the
+     keyboard comes up. While it is open the safe-area gap under bottom bars is dropped
+     (the keyboard covers the home indicator), the tab bar is hidden and the night
+     skies keep their full height, so DM looks the same.
    ========================================================= */
-const KB={open:false, raf:0, full:0};
+const KB={open:false, mode:'', raf:0, stickUntil:0};
+function kbMode(){
+  const a=document.activeElement;
+  if(a?.closest?.('#composeM')) return 'none';
+  if(a?.closest?.('#replyM')) return 'bar';
+  return 'fit';
+}
+function kbReset(){
+  const app=document.getElementById('app');
+  if(app){ app.style.top=''; app.style.height=''; app.style.bottom=''; }
+  document.documentElement.classList.remove('kb-open');
+  const nav=document.querySelector('#replyM > .navbar'); if(nav) nav.style.transform='';
+}
 function kbApply(){
   KB.raf=0;
   const vv=window.visualViewport, app=document.getElementById('app');
   if(!vv || !app) return;
   const full=document.documentElement.clientHeight;          /* the layout viewport: does not shrink */
   const open = Math.abs((vv.scale||1)-1)<0.01 && full-vv.height>120;
-  /* DM lists: remember how far from the bottom they are, to keep it after resizing */
-  const threads=[...app.querySelectorAll('.thread')].map(th=>[th, th.scrollHeight-th.scrollTop-th.clientHeight]);
-  if(open){
-    if(!KB.open){ KB.full=full; document.documentElement.style.setProperty('--kb-full-h', full+'px'); }
-    app.style.top=Math.max(0,vv.offsetTop)+'px';
-    app.style.height=vv.height+'px';
-    app.style.bottom='auto';
-  }else{
-    app.style.top=''; app.style.height=''; app.style.bottom='';
+  const mode = open ? kbMode() : '';
+  if(mode!==KB.mode) kbReset();
+  const opening = open && !KB.open;
+  KB.open=open; KB.mode=mode;
+  if(!open || mode==='none') return;
+
+  if(mode==='bar'){
+    /* follow the pan with the bar alone: no layout change, nothing else moves */
+    const nav=document.querySelector('#replyM > .navbar');
+    if(nav) nav.style.transform = vv.offsetTop>0 ? `translate3d(0,${Math.round(vv.offsetTop)}px,0)` : '';
+    return;
   }
-  document.documentElement.classList.toggle('kb-open',open);
-  threads.forEach(([th,d])=>{ th.scrollTop=Math.max(0, th.scrollHeight-th.clientHeight-Math.max(0,d)); });
-  /* iOS can leave the page panned once the keyboard is gone */
-  if(!open && KB.open && (window.scrollY || document.documentElement.scrollTop)) window.scrollTo(0,0);
-  KB.open=open;
+
+  /* fit */
+  const focusScreen=document.activeElement?.closest?.('.screen');
+  const dm=focusScreen?.querySelector('.thread')||null;
+  if(opening){
+    document.documentElement.style.setProperty('--kb-full-h', full+'px');
+    if(dm){
+      /* the newest message must be visible above the input: keep it at the bottom
+         while the keyboard and the input bar settle */
+      KB.stickUntil=performance.now()+700;
+      setTimeout(kbSchedule,180); setTimeout(kbSchedule,420); setTimeout(kbSchedule,720);
+    }
+  }
+  const threads=[...app.querySelectorAll('.thread')].map(th=>[th, th.scrollHeight-th.scrollTop-th.clientHeight]);
+  app.style.top=Math.max(0,vv.offsetTop)+'px';
+  app.style.height=vv.height+'px';
+  app.style.bottom='auto';
+  document.documentElement.classList.add('kb-open');
+  const stick=performance.now()<KB.stickUntil;
+  threads.forEach(([th,d])=>{
+    const keep = (stick && th===dm) ? 0 : Math.max(0,d);
+    th.scrollTop=Math.max(0, th.scrollHeight-th.clientHeight-keep);
+  });
 }
 function kbSchedule(){ if(!KB.raf) KB.raf=requestAnimationFrame(kbApply); }
 if(window.visualViewport){
