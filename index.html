@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.34';
+const APP_VER='14.36';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4955,9 +4955,10 @@ function cloudApplyPostLikes(p,rows){
    same numbers: likes (cloudApplyPostLikes: my like in flight is kept, withdrawn
    like notifications follow), replies the server no longer has (dropped from every
    screen), and the reply count (the server's replies that are not gone or being
-   deleted, plus mine still being sent). The post's cards are repainted only if a
-   number changed. Returns {changed, added}; added: the server has replies this
-   device has not loaded yet. */
+   deleted, plus mine still being sent). The post's cards are always checked
+   (v14.35): a card left showing an old number is corrected even when the data
+   itself did not change. Returns {changed, added}; added: the server has replies
+   this device has not loaded yet. */
 function cloudApplyServerCounts(p,likeRows,replyIds){
   let changed=cloudApplyPostLikes(p,likeRows);
   const server=new Set((replyIds||[]).map(String));
@@ -4968,7 +4969,7 @@ function cloudApplyServerCounts(p,likeRows,replyIds){
   const sending=(p.rep||[]).filter(r=>(!r.cloud || r.pending) && !server.has(String(r.id))).length;
   const count=[...server].filter(x=>!CLOUD.goneReplies.has(x) && !REPLY_DELETING.has(x)).length+sending;
   if(p.replies!==count){ p.replies=count; changed=true; }
-  if(changed) syncCard(p);
+  syncCard(p);   /* v14.35: writes only what differs on screen */
   return {changed,added};
 }
 function cloudGroupBy(rows,key){
@@ -6812,6 +6813,69 @@ async function cloudUnsendMessage(m){
   if(!CLOUD.enabled||!m.id) return;
   const q=await CLOUD.client.from('messages').delete().eq('id',m.id).eq('sender_id',CLOUD.userId);
   if(q.error) throw q.error;
+}
+/* v14.36: opening a conversation asks the server for it right away, as LINE and
+   Instagram do: its newest page (DM_PAGE_SIZE) and my state of it (read / pin /
+   hide). Messages that arrived are added, messages unsent meanwhile leave, and
+   only then is it marked read, so a conversation opened from the device cache
+   never marks unseen messages as read. Messages already held keep their objects
+   (media URLs, sizes). If more arrived than one page, the older loaded history
+   is let go and loads again on scrolling up, as after a fresh sync. Applied
+   through cloudRtApply, so a sync running meanwhile cannot overwrite it with an
+   older snapshot. No pull-to-refresh: Realtime keeps an open conversation live. */
+const DM_OPEN_REFRESH=new Map();
+function cloudRefreshOpenChat(cid){
+  if(!CLOUD.enabled || !CLOUD.client || !cloudRtIsUuid(cid)) return Promise.resolve();
+  const key=String(cid);
+  if(DM_OPEN_REFRESH.has(key)) return DM_OPEN_REFRESH.get(key);
+  const run=(async()=>{
+    const me=CLOUD.userId;
+    const [pages,stRows]=await Promise.all([
+      cloudFetchLatestDmPages([cid]),
+      cloudRows(CLOUD.client.from('direct_chat_state').select('chat_id,last_read_at,pinned,hidden').eq('chat_id',cid).eq('user_id',me))
+    ]);
+    const rows=pages.get(key)||[];
+    await new Promise((resolve,reject)=>cloudRtApply(async()=>{
+      try{
+        const c=S.chats.find(x=>String(x.id)===key); if(!c){ resolve(); return; }
+        const held=c.msgs||[];
+        const heldById=new Map(held.filter(m=>m?.id).map(m=>[String(m.id),m]));
+        const fresh=rows.filter(r=>!heldById.has(String(r.id))).map(r=>cloudMessageFromRow(r,me));
+        if(fresh.length) await attachMediaLists('message',fresh,m=>m.id);
+        const freshById=new Map(fresh.map(m=>[String(m.id),m]));
+        const latest=rows.map(r=>heldById.get(String(r.id))||freshById.get(String(r.id))).filter(Boolean);
+        const latestIds=new Set(latest.map(m=>String(m.id)));
+        const oldestTs=latest.length ? (latest[0].ts||0) : Infinity;
+        const newestTs=latest.length ? (latest[latest.length-1].ts||0) : -Infinity;
+        const sent=held.filter(m=>!m.pending && !m.failed && m.cloud && !latestIds.has(String(m.id)));
+        /* a full page whose oldest message is newer than anything held: there is a gap */
+        const gap=rows.length===DM_PAGE_SIZE && held.some(m=>m.cloud && !m.pending && !m.failed) &&
+          !held.some(m=>latestIds.has(String(m.id)));
+        const older=gap ? [] : sent.filter(m=>(m.ts||0)<oldestTs);
+        /* held messages inside the page's time span but not in it were unsent meanwhile: left out */
+        const later=sent.filter(m=>(m.ts||0)>newestTs);   /* arrived (Realtime) after this fetch */
+        const outbox=held.filter(m=>m.pending || m.failed);
+        const dedup=new Map();
+        [...older,...latest,...later,...outbox].forEach(m=>dedup.set(String(m.id),m));
+        const ms=[...dedup.values()].sort((a,b)=>(a.ts||0)-(b.ts||0));
+        const changed=ms.length!==held.length || ms.some((m,i)=>m!==held[i]);
+        c.msgs=ms;
+        if(gap){ c._dmHistoryExpanded=false; c._dmHasMore=true; }
+        else if(!c._dmHistoryExpanded) c._dmHasMore=rows.length===DM_PAGE_SIZE;
+        if(latest.length) c.ts=Math.max(c.ts||0,newestTs);
+        const st=stRows[0];
+        if(st){ c.pin=!!st.pinned; c.hidden=!!st.hidden; }
+        delete c._dmWarm;
+        /* read: now that what is on screen is the server's, while it is still open */
+        const open=!!$(`.screen[data-chat="${CSS.escape(key)}"]`);
+        if(open){ c.unread=0; cloudMarkChatRead(c.id); }
+        if(changed || open){ chatSig=null; cloudRefreshUI(false); }
+        resolve();
+      }catch(e){ reject(e); }
+    }));
+  })().finally(()=>DM_OPEN_REFRESH.delete(key));
+  DM_OPEN_REFRESH.set(key,run);
+  return run;
 }
 async function cloudMarkChatRead(cid){
   if(!CLOUD.enabled) return;
@@ -9238,6 +9302,8 @@ function pushThread(cid){
   pinThreadToBottom(th);
   /* v14.30: may I send photos / videos here — asked for this one person, every open */
   if(CLOUD.enabled && cloudUserKeyIsReal(c.u)) void cloudCheckDmPeer(c.u);
+  /* v14.36: the newest messages and my read state, from the server, on every open */
+  if(CLOUD.enabled && c.cloud) cloudRefreshOpenChat(c.id).catch(e=>console.warn('[iroha cloud] open chat',e));
 
   /* v5.0: only media close to the viewport is signed/downloaded. */
   wireDmThreadLazyMedia(th,c);
@@ -10338,13 +10404,16 @@ function openReplyCompose(p, toReply, done){
 
 /* keep a feed card's counters in step with the detail screen */
 function syncCard(p){
+  /* v14.35: only what differs is written, so it can be called on every check */
+  const likes=String(p.likes??0), replies=String(p.replies??0), liked=!!p.liked;
   document.querySelectorAll(`[data-post="${p.id}"],[data-mini="${p.id}"]`).forEach(card=>{
     const lk=card.querySelector('[data-like]');
-    if(lk){ lk.classList.toggle('liked',p.liked);
-      lk.querySelector('.num').textContent=p.likes; }
+    if(lk){
+      if(lk.classList.contains('liked')!==liked) lk.classList.toggle('liked',liked);
+      const n=lk.querySelector('.num'); if(n && n.textContent!==likes) n.textContent=likes;
+    }
     const rp=card.querySelector('[data-reply]');
-    if(rp){ const t=rp.querySelector('.num');
-      t.textContent = p.replies; }
+    if(rp){ const t=rp.querySelector('.num'); if(t && t.textContent!==replies) t.textContent=replies; }
   });
 }
 
