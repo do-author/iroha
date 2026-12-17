@@ -1352,7 +1352,7 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .muted-reply-chev svg{width:18px;height:18px}
 .muted-reply-shell.open .muted-reply-chev{transform:rotate(90deg)}
 .rep-line .p-more{margin-left:auto; flex:0 0 auto}
-.rep-foot{margin-top:8px; display:flex; align-items:center; gap:16px}
+.rep-foot{margin-top:2px; margin-bottom:-4px; display:flex; align-items:center; gap:16px}   /* v14.25: tighter around the buttons */
 .mention{color:var(--accent-deep); font-weight:800}
 [data-theme="dark"] .mention{color:var(--accent)}
 .rep.fresh{animation:repIn 620ms var(--spring-soft) both}
@@ -3947,30 +3947,6 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
 .search-more{display:inline-block; padding:10px 14px; font-size:13px; font-weight:700; color:var(--ink-3);
   background:none; border:0; font-family:inherit}
 .search-retry{color:var(--ink-2); text-decoration:underline; cursor:pointer}
-
-/* v14.25 名前は1行: shrink (fitName) then 「…」; only the name part of a sentence */
-.nm{display:inline-block; min-width:0; max-width:100%; flex:0 1 auto;
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; vertical-align:bottom}
-.p-name.nm{flex:0 1 auto; min-width:0}
-.nm-line{display:flex; align-items:baseline; min-width:0; max-width:100%; white-space:nowrap}
-.nm-line > .nm{flex:0 1 auto}
-.nm-line > .nm-rest{flex:0 0 auto; white-space:nowrap}
-.nm-line.nm-center,
-.navbar .ttl > .nm-line{justify-content:center}
-.row-t:has(> .nm),.row-t:has(> .nm-line){flex-wrap:nowrap; min-width:0}
-.row-t > .nm-line{flex:0 1 auto}
-.row-s > .nm-line{display:flex}
-.who b > .nm{flex:0 1 auto}
-.prof h2 > .nm{flex:0 1 auto}
-.gt b.nm{display:block}
-.syschip{max-width:calc(100% - 24px)}
-.syschip > span:not(.t){min-width:0; display:flex}
-#thHead{min-width:0}
-#thHead > .nm{flex:0 1 auto}
-.request-sheet h3 > .nm-line{margin:0 auto}
-.menu button > .nm-line,.sheet h3 > .nm-line{justify-content:center}
-.toast{max-width:calc(100vw - 32px)}
-.toast > span{min-width:0; display:flex}
 </style>
 </head>
 <body>
@@ -5298,22 +5274,19 @@ function cloudNoteFromRow(n){
 }
 /* the two lines of a notification row. Demo notifications carry their text. */
 function noteText(n){
-  if(!n?.kind){
-    if(n?.t instanceof NmText) return {t:String(n.t), name:n.t.name, rest:n.t.rest, s:n?.s||''};
-    return {t:n?.t||'', s:n?.s||''};
-  }
+  if(!n?.kind) return {t:n?.t||'', s:n?.s||''};
   const un=S.users[n.u]||{name:'ユーザー'};
   if(n.kind==='like'){
     const p=S.posts.find(x=>x.id===n.p);
-    return {t:`${un.name}があなたの投稿にいいねしました`, name:un.name, rest:'があなたの投稿にいいねしました', s:p?`「${(p.t||'').slice(0,18)}」`:''};
+    return {t:`${un.name}があなたの投稿にいいねしました`, s:p?`「${(p.t||'').slice(0,18)}」`:''};
   }
   if(n.kind==='reply'){
     const p=S.posts.find(x=>x.id===n.p), r=p?.rep?.find(x=>x.id===n.r);
     /* v14.25: on someone else's post, the reply was to my reply */
     const what=(p && p.u!=='me') ? '返信' : '投稿';
-    return {t:`${un.name}があなたの${what}に返信しました`, name:un.name, rest:`があなたの${what}に返信しました`, s:(r?.t||CLOUD.replyText.get(n.r)||'').slice(0,80)};
+    return {t:`${un.name}があなたの${what}に返信しました`, s:(r?.t||CLOUD.replyText.get(n.r)||'').slice(0,80)};
   }
-  if(n.kind==='follow') return {t:`${un.name}があなたをフォローしました`, name:un.name, rest:'があなたをフォローしました', s:'フォロー'};
+  if(n.kind==='follow') return {t:`${un.name}があなたをフォローしました`, s:'フォロー'};
   return {t:'',s:''};
 }
 /* a notification whose like was withdrawn or whose reply was deleted is not shown */
@@ -6457,30 +6430,6 @@ function genderTag(u){
 function honor(name){
   return /(さん|くん|ちゃん|様|さま)$/.test(name||'') ? name : name+'さん';
 }
-/* v14.25 名前は1行: a name that does not fit gets a smaller font (down to
-   NM_MIN_SCALE of its size), and if it still does not fit it ends in 「…」.
-   nmHTML(name) is a name alone; nmLineHTML(name, rest) is a line with the name in
-   it (「〇〇さんに話しかけています」): only the name part shrinks or is cut, the rest
-   stays whole, so the line never wraps. fitName() runs from a ResizeObserver on
-   every .nm in the page (wired once in NAME FIT below). */
-function nmHTML(name,tag='span'){ return `<${tag} class="nm">${esc(name||'')}</${tag}>`; }
-function nmLineHTML(name,rest,{before='',center=false}={}){
-  return `<span class="nm-line${center?' nm-center':''}">${before}${nmHTML(name)}<span class="nm-rest">${esc(rest||'')}</span></span>`;
-}
-/* A line with a name in it, for menus, confirm sheets, toasts and demo notes:
-   nmT(name, rest). It reads as the plain sentence wherever a string is expected;
-   nmTextHTML() draws it with only the name part shrinking. */
-class NmText{
-  constructor(name,rest){ this.name=String(name||''); this.rest=String(rest||''); }
-  toString(){ return this.name+this.rest; }
-}
-function nmT(name,rest){ return new NmText(name,rest); }
-function nmTextHTML(v,{center=false}={}){ return v instanceof NmText ? nmLineHTML(v.name,v.rest,{center}) : esc(v); }
-/* honor() split for nmLineHTML: the name, and the さん that follows it (if added) */
-function honorParts(name){
-  const n=String(name||'');
-  return /(さん|くん|ちゃん|様|さま)$/.test(n) ? {name:n,suffix:''} : {name:n,suffix:'さん'};
-}
 
 /* the small chip shown after a display name */
 /* v14.20 公式マーク: profiles.is_official (set only from the Supabase side for the
@@ -6820,7 +6769,7 @@ let toastTimer=null;
 function toast(msg){
   const wrap=$('#toasts');
   wrap.innerHTML='';
-  const t=el(`<div class="toast">${I.check}<span>${nmTextHTML(msg)}</span></div>`);
+  const t=el(`<div class="toast">${I.check}<span>${esc(msg)}</span></div>`);
   wrap.appendChild(t);
   haptic(10);
   clearTimeout(toastTimer);
@@ -7424,7 +7373,7 @@ function postCard(p, opts={}){
       <button class="avbtn" data-user="${u.id}" style="display:contents">${uav(p.u,48)}</button>
       <div class="p-col">
         <div class="p-line">
-          <button class="p-name nm" data-user="${u.id}">${esc(u.name)}</button>
+          <button class="p-name" data-user="${u.id}">${esc(u.name)}</button>
           ${genderTag(u)}${accountTag(u)}
           <span class="p-time" data-ts="${p.ts}">${ago(p.ts)}</span>
           <button class="p-more" data-more="${p.id}" aria-label="その他">${I.dots}</button>
@@ -7684,7 +7633,7 @@ function renderNotes(animate){
       <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${n.kind==='reply'&&n.r?` data-open-reply="${escAttr(n.r)}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
         <button class="av-tap" data-user="${n.u}" style="display:contents">${uav(n.u,48)}</button>
         <div class="row-main">
-          <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${v.name!=null?nmLineHTML(v.name,v.rest):esc(v.t)}</div>
+          <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(v.t)}</div>
           <div class="row-s">${esc(v.s)}・${ago(n.ts)}</div>
         </div>
         <button class="p-more" data-note="${n.id}" aria-label="その他">${I.dots}</button>
@@ -7753,12 +7702,11 @@ function renderChatList(instant=false){
     const u=S.users[c.u], last=c.msgs[c.msgs.length-1];
     const preview = last ? (last.sys ? dmSystemText(c,last)
       : last.media && !last.t ? MEDIA_LABEL[last.media.kind]+'を送信しました' : last.t) : '';
-    const previewHTML = last && last.sys ? dmSystemHTML(c,last) : esc(preview);
     return `<div class="row stagger" data-chat="${c.id}">
       <button class="avhit" data-user="${c.u}" aria-label="${esc(u.name)}のプロフィール">${uav(c.u,52)}</button>
       <div class="row-main">
-        <div class="row-t">${c.pin?`<span class="pinmark">${I.pin}</span>`:''}${nmHTML(u.name)}${genderTag(u)}${accountTag(u)}</div>
-        <div class="row-s">${previewHTML}</div>
+        <div class="row-t">${c.pin?`<span class="pinmark">${I.pin}</span>`:''}${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
+        <div class="row-s">${esc(preview)}</div>
       </div>
       <div class="row-r">
         <span class="time-s" data-ts="${c.ts}">${ago(c.ts)}</span>
@@ -7821,7 +7769,7 @@ function renderMe(){
           <button class="xpill" id="editProf">プロフィールを編集</button>
         </div>
       </div>
-      <h2>${nmHTML(u.name)}${genderTag(u)}</h2>
+      <h2>${esc(u.name)}${genderTag(u)}</h2>
       <p class="handle">@${esc(u.handle)}</p>
       ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
       ${followCountsHTML(u)}
@@ -7905,7 +7853,6 @@ function pushFollowList(uid,kind){
   const owner=S.users[uid]; if(!owner) return;
   const title=kind==='fav'?'お気に入り':kind==='friends'?'友達':kind==='following'?'フォロー中':'フォロワー';
   const s=screenShell(uid==='me'||kind==='fav'?title:`${owner.name}の${title}`);
-  if(!(uid==='me'||kind==='fav')){ const t=s.querySelector('.navbar .ttl'); if(t) t.innerHTML=nmLineHTML(owner.name,'の'+title); }
   const body=s.querySelector('.js-scroll');
   const paint=()=>{
     const ids=followListUids(uid,kind);
@@ -7915,7 +7862,7 @@ function pushFollowList(uid,kind){
       return `<div class="row tapable" data-fl-open="${escAttr(id)}">
         ${uav(id,48)}
         <div class="row-main">
-          <div class="row-t">${nmHTML(u.name)}${genderTag(u)}${accountTag(u)}</div>
+          <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
           <div class="row-s">@${esc(u.handle||'')}${tags.length?`・${tags.join('・')}`:''}</div>
         </div>
       </div>`;
@@ -8194,7 +8141,7 @@ function pushProfile(uid){
     const solid=body.scrollTop>120;
     if(solid!==s.classList.contains('xprof-solid')){
       s.classList.toggle('xprof-solid',solid);
-      if(navTtl) navTtl.innerHTML=solid?nmHTML(S.users[uid]?.name||''):'';
+      if(navTtl) navTtl.textContent=solid?(S.users[uid]?.name||''):'';
     }
   },{passive:true});
   if(navTtl) navTtl.textContent='';
@@ -8214,7 +8161,7 @@ function pushProfile(uid){
               : `<button class="xicon${u.fav?' on':''}" id="favBtn" aria-label="${u.fav?'お気に入りを解除':'お気に入りに追加'}" aria-pressed="${!!u.fav}">${I.star}</button>`}
           </div>`}
         </div>
-        <h2>${nmHTML(u.name)}${officialMark(u)}${genderTag(u)}</h2>
+        <h2>${esc(u.name)}${officialMark(u)}${genderTag(u)}</h2>
         ${u.handle?`<p class="handle">@${esc(u.handle)}</p>`:''}
         ${isBlocked?'<span class="profile-rel-status blocked">ブロック中</span>':isMuted?'<span class="profile-rel-status">ミュート中</span>':''}
         ${u.official?`<span class="pill-official">${I.bot}iroha公式BOT</span>`:u.demo?`<span class="badge-demo">DEMO アカウント</span>`:''}
@@ -8268,7 +8215,7 @@ function pushProfile(uid){
         setTimeout(()=>{
           if(!u.fav || S.blocked.includes(uid)) return;
           u.favMe=true;
-          toast(nmT(u.name,'もあなたをお気に入りにしました'));
+          toast(`${u.name}もあなたをお気に入りにしました`);
           $$('.screen').forEach(sc=>{ if(sc.dataset.owner===uid) refreshDmPerm(sc); });
         }, 3000+Math.random()*4000);
       }
@@ -8528,7 +8475,7 @@ function pushThread(cid){
     <header class="navbar">
       <div class="side"><button class="iconbtn js-back" aria-label="戻る">${I.back}</button></div>
       <button class="ttl" id="thHead" style="display:flex;align-items:center;justify-content:center;gap:7px;flex:1">
-        ${uav(c.u,22)}${nmHTML(u.name)}
+        ${uav(c.u,22)}<span>${esc(u.name)}</span>
       </button>
       <div class="side"><button class="iconbtn" id="thMore" aria-label="その他">${I.dots}</button></div>
     </header>
@@ -8740,15 +8687,6 @@ function dmSystemText(c,m){
   return `${honor(S.users[c?.u]?.name||'相手')}が話したがっています`;
 }
 
-/* the same line as HTML, with only the name part shrinking (v14.25) */
-function dmSystemHTML(c,m){
-  const raw=String(m?.t||'');
-  const isGreeting = raw==='会話申請を送信しました' || raw==='会話の申請が届きました' || raw==='はなしかけました';
-  if(!isGreeting) return esc(raw);
-  const h=honorParts(S.users[c?.u]?.name||'相手');
-  return nmLineHTML(h.name, h.suffix+(m?.me?'に話しかけています':'が話したがっています'));
-}
-
 function updateMessageNode(node,m,c){
   if(!node||!m) return;
   node.dataset.day=threadDayKey(m.ts);
@@ -8771,7 +8709,7 @@ function updateMessageNode(node,m,c){
 
   if(m.sys){
     const label=node.querySelector('span:not(.t)');
-    if(label) label.innerHTML=dmSystemHTML(c,m);
+    if(label) label.textContent=dmSystemText(c,m);
     const t=node.querySelector('.t');
     if(t){ t.dataset.ts=String(m.ts); t.textContent=ago(m.ts); }
     return;
@@ -8945,7 +8883,7 @@ function appendMsg(th,c,m,animate,i=0){
   const day=threadDayKey(m.ts);
 
   if(m.sys){
-    const chip=el(`<div class="syschip${animate?' dm-new-message':''}" data-mid="${esc(key)}" data-day="${esc(day)}" data-msg-ts="${m.ts}">${I.check}<span>${dmSystemHTML(c,m)}</span><span class="t" data-ts="${m.ts}">${ago(m.ts)}</span></div>`);
+    const chip=el(`<div class="syschip${animate?' dm-new-message':''}" data-mid="${esc(key)}" data-day="${esc(day)}" data-msg-ts="${m.ts}">${I.check}<span>${esc(dmSystemText(c,m))}</span><span class="t" data-ts="${m.ts}">${ago(m.ts)}</span></div>`);
     th.appendChild(chip);
     rememberDmRow(c.id,m,i,chip);
     if(animate) setTimeout(()=>{
@@ -9061,7 +8999,7 @@ function pushPostDetail(pid){
         <div class="pd-head">
           <button data-user="${u.id}" style="display:contents">${uav(p.u,48)}</button>
           <button class="who" data-user="${u.id}" style="text-align:left">
-            <b>${nmHTML(u.name)}${genderTag(u)}</b><span data-ts="${p.ts}">${ago(p.ts)}</span>
+            <b>${esc(u.name)}${genderTag(u)}</b><span data-ts="${p.ts}">${ago(p.ts)}</span>
           </button>
           ${p.u==='me'?'':`<button class="talkbtn${p.req?' done':''}" data-talk="${p.id}">${I.reply}${p.req?'済み':'話す'}</button>`}
         </div>
@@ -9070,10 +9008,10 @@ function pushPostDetail(pid){
         ${audienceTagHTML(p)}
         ${p.arch?`<span class="tag tag-arch">アーカイブ</span>`:''}
         <div class="pd-stats">
-          <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}件の返信</span></button>
+          <button class="pd-stat" id="pdRepCount" type="button">${I.reply}<span class="num">${p.replies}</span></button>
           <button class="pd-stat${p.liked?' liked':''}" id="pdLike">
             <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span>
-            <span class="num">${p.likes}件のいいね</span>
+            <span class="num">${p.likes}</span>
           </button>
         </div>
       </div>
@@ -9117,7 +9055,7 @@ function pushPostDetail(pid){
     cloudSetPostLike(p).catch(e=>cloudErr('like',e));
     haptic(p.liked?12:5);
     likeBtn.classList.toggle('liked',p.liked);
-    likeBtn.querySelector('.num').textContent=p.likes+'件のいいね';
+    likeBtn.querySelector('.num').textContent=p.likes;
     if(p.liked){ likeBtn.classList.remove('pop'); void likeBtn.offsetWidth; likeBtn.classList.add('pop');
       setTimeout(()=>likeBtn.classList.remove('pop'),700); }
     syncCard(p);
@@ -9133,7 +9071,7 @@ function pushPostDetail(pid){
   const paintLike=()=>{
     livePost();
     likeBtn.classList.toggle('liked',!!p.liked);
-    likeBtn.querySelector('.num').textContent=p.likes+'件のいいね';
+    likeBtn.querySelector('.num').textContent=p.likes;
   };
   /* repaint the reply list and every counter that shows this post's reply count */
   function refreshRepliesView(fresh){
@@ -9141,7 +9079,7 @@ function pushPostDetail(pid){
     paintReplies(fresh);
     paintLike();
     const repNum=$('#pdRepCount',s)?.querySelector('.num');
-    if(repNum) repNum.textContent=p.replies+'件の返信';
+    if(repNum) repNum.textContent=p.replies;
     syncCard(p);
   }
   paintReplies();
@@ -9154,7 +9092,7 @@ function pushPostDetail(pid){
     if(replySig()!==paintedSig){ refreshRepliesView(); return; }
     paintLike();
     const repNum=$('#pdRepCount',s)?.querySelector('.num');
-    if(repNum) repNum.textContent=p.replies+'件の返信';
+    if(repNum) repNum.textContent=p.replies;
   };
 
   /* Fetch this post's replies from the server: on open, on pull-to-refresh and on
@@ -9208,7 +9146,7 @@ function pushPostDetail(pid){
     if(!p.rep.some(x=>x.id===r.id)) p.rep.push(r);
     p.replies=p.rep.length;
     paintReplies(r.id);
-    $('#pdRepCount',s).querySelector('.num').textContent=p.replies+'件の返信';
+    $('#pdRepCount',s).querySelector('.num').textContent=p.replies;
     syncCard(p);
     repaintReplyScreens(s);
     quiet(()=>{ if($('#feed')) renderFeed(false); });
@@ -9273,8 +9211,8 @@ function replyRowHTML(p,r,{fresh=false}={}){
   const replyHtml=`<div class="rep${fresh?' fresh':''}${r.id?' rep-tap':''}" data-rep="${rk}">
     <button data-user="${r.u}" style="display:contents">${uav(r.u,36,r.av)}</button>
     <div class="rep-main">
-      <div class="rep-line"><b class="nm">${esc(ru.name)}</b>${genderTag(ru)}
-        <span>@${esc(ru.handle)}</span><span class="dot-sep"></span>
+      <div class="rep-line"><b>${esc(ru.name)}</b>${genderTag(ru)}
+        <span class="dot-sep"></span>
         <span data-ts="${r.ts}">${ago(r.ts)}</span>
         <button class="p-more" data-repmore="${rk}" aria-label="その他">${I.dots}</button></div>
       ${r.t?`<p class="rep-body">${esc(r.t)}</p>`:''}
@@ -9423,7 +9361,7 @@ function pushReplyDetail(pid, rid){
       return `<div class="rd-anc" data-anc-${kind}="${escAttr(kind==='post'?p.id:x.id)}">
         <div class="rd-anc-rail">${uav(x.u,36)}<i class="rd-anc-line"></i></div>
         <div class="rd-anc-main">
-          <div class="rep-line"><b class="nm">${esc(au.name)}</b>${genderTag(au)}${au.handle?`<span>@${esc(au.handle)}</span>`:''}<span class="dot-sep"></span><span data-ts="${x.ts}">${ago(x.ts)}</span></div>
+          <div class="rep-line"><b>${esc(au.name)}</b>${genderTag(au)}<span class="dot-sep"></span><span data-ts="${x.ts}">${ago(x.ts)}</span></div>
           ${x.t?`<p class="rd-anc-body">${esc(x.t)}</p>`:''}
           ${n?`<p class="rd-anc-media">${esc((MEDIA_LABEL[mediaListOf(x)[0].kind]||'メディア')+(n>1?`ほか${n-1}件`:''))}</p>`:''}
         </div>
@@ -9435,16 +9373,16 @@ function pushReplyDetail(pid, rid){
       <div class="pd-head">
         <button data-user="${r.u}" style="display:contents">${uav(r.u,48)}</button>
         <button class="who" data-user="${r.u}" style="text-align:left">
-          <b>${nmHTML(ru.name)}${genderTag(ru)}</b><span data-ts="${r.ts}">${ago(r.ts)}</span>
+          <b>${esc(ru.name)}${genderTag(ru)}</b><span data-ts="${r.ts}">${ago(r.ts)}</span>
         </button>
       </div>
       ${r.t?`<p class="pd-body">${esc(r.t)}</p>`:''}
       ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true,inlineVideo:true})}
       <div class="pd-stats">
-        <button class="pd-stat" id="rdRepCount" type="button">${I.reply}<span class="num">${kids.length}件の返信</span></button>
+        <button class="pd-stat" id="rdRepCount" type="button">${I.reply}<span class="num">${kids.length}</span></button>
         <button class="pd-stat${r.liked?' liked':''}" id="rdLike">
           <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span>
-          <span class="num">${r.likes}件のいいね</span>
+          <span class="num">${r.likes}</span>
         </button>
       </div>
     </div>`;
@@ -9458,7 +9396,7 @@ function pushReplyDetail(pid, rid){
       cloudSetReplyLike(cur).catch(e=>cloudErr('reply like',e));
       haptic(cur.liked?12:5);
       likeBtn.classList.toggle('liked',cur.liked);
-      likeBtn.querySelector('.num').textContent=cur.likes+'件のいいね';
+      likeBtn.querySelector('.num').textContent=cur.likes;
       if(cur.liked){ likeBtn.classList.remove('pop'); void likeBtn.offsetWidth; likeBtn.classList.add('pop');
         setTimeout(()=>likeBtn.classList.remove('pop'),700); }
       repaintReplyScreens(s);
@@ -9568,8 +9506,8 @@ function openReplyMenu(ref, after){
     );
   }else{
     items.push(
-      {t:S.muted.includes(r.u)?nmT(u.name,'のミュートを解除'):nmT(u.name,'をミュート'), fn:()=>toggleMute(r.u)},
-      {t:nmT(u.name,'をブロック'), danger:true, fn:()=>confirmBlock(r.u)},
+      {t:S.muted.includes(r.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(r.u)},
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(r.u)},
       {t:'報告する', danger:true, fn:()=>toast('報告を受け付けました')}
     );
   }
@@ -9631,7 +9569,7 @@ function openReplyCompose(p, toReply, done){
           <div class="compose-input-line"></div>
         </div>
         <div class="compose-input-main">
-          <div class="rc-target-head"><b class="nm">${esc(srcU.name)}</b>${genderTag(srcU)}${srcU.handle?`<span>@${esc(srcU.handle)}</span>`:''}<span class="dot-sep"></span><span>${ago(src.ts)}</span></div>
+          <div class="rc-target-head"><b>${esc(srcU.name)}</b>${genderTag(srcU)}<span class="dot-sep"></span><span>${ago(src.ts)}</span></div>
           ${src.t?`<p class="rc-target-body">${esc(src.t)}</p>`:''}
           ${mediaNote?`<p class="rc-target-media">${esc(mediaNote)}</p>`:''}
         </div>
@@ -9732,7 +9670,7 @@ function syncCard(p){
       lk.querySelector('.num').textContent=p.likes; }
     const rp=card.querySelector('[data-reply]');
     if(rp){ const t=rp.querySelector('.num');
-      t.textContent = card.dataset.mini ? p.replies+'件の返信' : p.replies; }
+      t.textContent = p.replies; }
   });
 }
 
@@ -9991,7 +9929,7 @@ function pushSettings(){
       <div class="gcard">
         <button class="gitem" id="stProf">
           ${uav(u.id,44)}
-          <div class="gt" style="margin-left:2px"><b class="nm">${esc(u.name)}</b><span>プロフィールと公開情報</span></div>
+          <div class="gt" style="margin-left:2px"><b>${esc(u.name)}</b><span>プロフィールと公開情報</span></div>
           <span class="chev">${I.chev}</span>
         </button>
       </div>
@@ -10370,7 +10308,7 @@ function pushBlockList(){
       return `<div class="row">
         <button class="avhit" data-block-profile="${escAttr(uid)}" aria-label="${escAttr(u.name)}のプロフィール">${uav(uid,48)}</button>
         <div class="row-main">
-          <div class="row-t">${nmHTML(u.name)}${genderTag(u)}${accountTag(u)}</div>
+          <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
           <div class="row-s">${u.handle?'@'+esc(u.handle):'ブロック中'}</div>
         </div>
         <button class="obtn" data-unblock="${uid}" style="padding:9px 16px;font-size:13px">解除</button>
@@ -10382,7 +10320,7 @@ function pushBlockList(){
     $$('[data-unblock]',body).forEach(b=>b.addEventListener('click',()=>{
       const uid=b.dataset.unblock, u=S.users[uid]||{name:'このユーザー'};
       confirmSheet({
-        title:nmT(u.name,'のブロックを解除しますか？'),
+        title:`${u.name}のブロックを解除しますか？`,
         lead:'相手の投稿がふたたび表示され、会話の申請も届くようになります。',
         go:'解除する',
         fn:async()=>{
@@ -10417,7 +10355,7 @@ function pushMuteList(){
       return `<div class="row">
         <button class="avhit" data-mute-profile="${escAttr(uid)}" aria-label="${escAttr(u.name)}のプロフィール">${uav(uid,48)}</button>
         <div class="row-main">
-          <div class="row-t">${nmHTML(u.name)}${genderTag(u)}${accountTag(u)}</div>
+          <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
           <div class="row-s">@${esc(u.handle)}</div>
         </div>
         <button class="obtn" data-unmute="${uid}" style="padding:9px 16px;font-size:13px">解除</button>
@@ -10628,7 +10566,7 @@ function searchUserRowHTML(id){
   return `<div class="row tapable" data-su="${escAttr(id)}">
     ${uav(id,48)}
     <div class="row-main">
-      <div class="row-t">${nmHTML(u.name)}${genderTag(u)}${accountTag(u)}</div>
+      <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
       <div class="row-s">@${esc(u.handle||'')}</div>
     </div>
   </div>`;
@@ -13158,7 +13096,7 @@ function openRequest(postId, uidOverride){
   const sheet=el(`<div class="sheet request-sheet" id="reqSheet">
     <div class="grab"></div>
     <div class="sheet-ico">${I.reply}</div>
-    <h3>${(h=>nmLineHTML(h.name,h.suffix+'に',{center:true}))(honorParts(u.name))}話しかける</h3>
+    <h3>${esc(honor(u.name))}に<br>話しかける</h3>
     <p class="lead">メッセージを書くと返信してもらいやすくなります。</p>
     <p class="lead req-note">出会い募集・連絡先・金銭要求のメッセージは禁止です。</p>
     <div class="obox"><label>メッセージ <i>任意</i></label>
@@ -13276,7 +13214,7 @@ function openRequest(postId, uidOverride){
 function openMenu(items){
   if($('#actMenu')) return;
   const m=el(`<div class="menu" id="actMenu">
-    <div class="mcard">${items.map((it,i)=>`<button data-i="${i}"${it.danger?' class="danger"':''}>${nmTextHTML(it.t,{center:true})}</button>`).join('')}</div>
+    <div class="mcard">${items.map((it,i)=>`<button data-i="${i}"${it.danger?' class="danger"':''}>${esc(it.t)}</button>`).join('')}</div>
     <div class="mcard solo"><button data-close="1">キャンセル</button></div>
   </div>`);
   $('#overlays').appendChild(m);
@@ -13302,8 +13240,8 @@ function openPostMenu(pid){
     );
   }else{
     items.push(
-      {t:S.muted.includes(p.u)?nmT(u.name,'のミュートを解除'):nmT(u.name,'をミュート'), fn:()=>toggleMute(p.u)},
-      {t:nmT(u.name,'をブロック'), danger:true, fn:()=>confirmBlock(p.u)},
+      {t:S.muted.includes(p.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(p.u)},
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(p.u)},
       {t:'報告する', danger:true, fn:()=>toast('報告を受け付けました')}
     );
   }
@@ -13354,8 +13292,8 @@ function openProfileMenu(uid,repaint){
   const items=[];
 
   if(blocked){
-    items.push({t:nmT(u.name,'のブロックを解除'), fn:()=>confirmSheet({
-      title:nmT(u.name,'のブロックを解除しますか？'),
+    items.push({t:`${u.name}のブロックを解除`, fn:()=>confirmSheet({
+      title:`${u.name}のブロックを解除しますか？`,
       lead:'相手の投稿がふたたび表示され、会話の申請も届くようになります。',
       go:'解除する',
       fn:async()=>{
@@ -13373,16 +13311,16 @@ function openProfileMenu(uid,repaint){
     })});
   }else{
     items.push(
-      {t:S.muted.includes(uid)?nmT(u.name,'のミュートを解除'):nmT(u.name,'をミュート'), fn:async()=>{
+      {t:S.muted.includes(uid)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:async()=>{
         await toggleMute(uid);
         if(typeof repaint==='function') repaint();
       }},
-      {t:nmT(u.name,'をブロック'), danger:true, fn:()=>confirmBlock(uid)}
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(uid)}
     );
   }
 
   items.push({t:'報告する', danger:true, fn:()=>confirmSheet({
-    title:nmT(u.name,'を報告しますか？'),
+    title:`${u.name}を報告しますか？`,
     lead:'不適切な投稿や迷惑行為がある場合に報告してください。',
     go:'報告する', danger:true,
     fn:()=>toast('報告を受け付けました')
@@ -13397,15 +13335,15 @@ async function toggleMute(uid){
     try{ await cloudSetMute(uid,on); }
     catch(e){ cloudErr(on?'mute user':'unmute user',e); return; }
   }
-  if(on){ S.muted.push(uid); toast(nmT(name,'をミュートしました')); }
-  else{ S.muted.splice(i,1); toast(nmT(name,'のミュートを解除しました')); }
+  if(on){ S.muted.push(uid); toast(`${name}をミュートしました`); }
+  else{ S.muted.splice(i,1); toast(`${name}のミュートを解除しました`); }
   savePrefs();
   haptic(9); refreshInPlace(); syncNavBadges();
 }
 function confirmBlock(uid){
   const u=S.users[uid]; if(!u || uid==='me') return;
   confirmSheet({
-    title:nmT(u.name,'をブロックしますか？'),
+    title:`${u.name}をブロックしますか？`,
     lead:'相手の投稿は表示されなくなり、会話もできなくなります。相手に通知は届きません。',
     go:'ブロックする', danger:true,
     fn:async()=>{
@@ -13435,7 +13373,7 @@ function confirmBlock(uid){
         if(btn.dataset.user===uid) btn.closest('.rep')?.remove();
       });
       refreshInPlace(); syncNavBadges();
-      toast(nmT(u.name,'をブロックしました'));
+      toast(`${u.name}をブロックしました`);
       if(CLOUD.enabled) void cloudReloadAll(false,true);
     }
   });
@@ -13456,7 +13394,7 @@ function openChatMenu(cid){
       toast('非表示にしました。新しいメッセージで戻ります');
     }},
     {t:'チャットを削除', danger:true, fn:()=>confirmSheet({
-      title:nmT(u.name,'とのチャットを削除しますか？'),
+      title:`${u.name}とのチャットを削除しますか？`,
       lead:'メッセージの履歴が相手側からも消え、最初からの状態に戻ります。相手に通知は届きません。',
       go:'削除する', danger:true,
       fn:()=>{
@@ -13488,8 +13426,8 @@ function openNoteMenu(nid){
   const u=S.users[n.u]||{name:'このユーザー'};
   openMenu([
     {t:'この通知を削除', fn:()=>deleteNote(nid)},
-    {t:S.muted.includes(n.u)?nmT(u.name,'のミュートを解除'):nmT(u.name,'をミュート'), fn:()=>toggleMute(n.u)},
-    {t:nmT(u.name,'をブロック'), danger:true, fn:()=>confirmBlock(n.u)},
+    {t:S.muted.includes(n.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(n.u)},
+    {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(n.u)},
     {t:'報告する', danger:true, fn:()=>toast('報告を受け付けました')}
   ]);
 }
@@ -13507,7 +13445,7 @@ function confirmSheet({title, lead, go, danger, fn}){
   if($('#cfSheet')) return;
   const sheet=el(`<div class="sheet" id="cfSheet">
     <div class="grab"></div>
-    <h3 style="margin-top:10px">${nmTextHTML(title,{center:true})}</h3>
+    <h3 style="margin-top:10px">${esc(title)}</h3>
     <p class="lead">${esc(lead)}</p>
     <button class="bigbtn${danger?' danger':''}" id="cfGo">${esc(go)}</button>
     <button class="textlink" id="cfNo">キャンセル</button>
@@ -14220,7 +14158,7 @@ function demoLike(uid){
   const p=pick(mine);
   (p.likedBy=p.likedBy||[]).push(uid);
   p.likes++;
-  pushNote('like', uid, nmT(S.users[uid].name,'があなたの投稿にいいねしました'), `「${p.t.slice(0,18)}」`, p.id);
+  pushNote('like', uid, `${S.users[uid].name}があなたの投稿にいいねしました`, `「${p.t.slice(0,18)}」`, p.id);
   return true;
 }
 function demoReply(uid){
@@ -14230,7 +14168,7 @@ function demoReply(uid){
   const p=pick(mine), t=pick(VOICE[uid].replies);
   p.rep.push({u:uid, t, ts:Date.now(), likes:0, liked:false});
   p.replies=p.rep.length;
-  pushNote('reply', uid, nmT(S.users[uid].name,'があなたの投稿に返信しました'), t, p.id);
+  pushNote('reply', uid, `${S.users[uid].name}があなたの投稿に返信しました`, t, p.id);
   return true;
 }
 function demoPost(uid){
@@ -14445,39 +14383,6 @@ function openFirstSetup(prefill={}){
     setTimeout(()=>nm.focus({preventScroll:true}),80);
   });
 }
-
-/* =========================================================
-   NAME FIT (v14.25)  —  see nmHTML()
-   ========================================================= */
-const NM_MIN_SCALE=0.78;
-function fitName(el){
-  if(!el || !el.isConnected) return;
-  el.style.fontSize='';
-  const w=el.clientWidth; if(!w) return;          /* not laid out yet: the observer calls again */
-  const sw=el.scrollWidth;
-  if(sw<=w+0.5) return;
-  const base=parseFloat(getComputedStyle(el).fontSize)||15;
-  const size=Math.max(base*NM_MIN_SCALE, Math.floor(base*w/sw*2)/2);
-  el.style.fontSize=size+'px';                   /* still too long: CSS ends it in 「…」 */
-}
-const NM_RO=('ResizeObserver' in window) ? new ResizeObserver(list=>{ for(const e of list) fitName(e.target); }) : null;
-function watchNames(root){
-  if(!root || root.nodeType!==1) return;
-  const add=el=>{ if(NM_RO) NM_RO.observe(el); else raf(()=>fitName(el)); };
-  if(root.classList?.contains('nm')) add(root);
-  root.querySelectorAll?.('.nm').forEach(add);
-}
-new MutationObserver(muts=>{
-  for(const m of muts){
-    m.addedNodes.forEach(watchNames);
-    /* text replaced inside a name (e.g. textContent) */
-    if(m.type==='characterData' || (m.target.nodeType===1 && m.target.classList?.contains('nm'))){
-      const el=(m.target.nodeType===1?m.target:m.target.parentElement)?.closest?.('.nm');
-      if(el) raf(()=>fitName(el));
-    }
-  }
-}).observe(document.documentElement,{childList:true,subtree:true});
-watchNames(document.body);
 
 /* =========================================================
    BOOT
