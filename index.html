@@ -5303,7 +5303,10 @@ function cloudMarkReplyGone(id){
   CLOUD.replyText.delete(String(id));
   for(const p of S.posts){
     if(!p.rep?.some(r=>String(r.id)===String(id))) continue;
-    p.rep=p.rep.filter(r=>String(r.id)!==String(id));
+    /* v14.25: the replies under it went with it (ON DELETE CASCADE) */
+    const doomed=replySubtreeIds(p,id);
+    doomed.forEach(x=>{ CLOUD.goneReplies.add(x); CLOUD.replyText.delete(x); });
+    p.rep=p.rep.filter(r=>!(r.id && doomed.has(String(r.id))));
     p.replies=p.rep.length;
     syncCard(p);
   }
@@ -9181,9 +9184,22 @@ function pushPostDetail(pid){
 /* =========================================================
    REPLY THREADS (v14.25)  —  X style: a post lists its direct replies; tapping a
    reply opens that reply's own screen with the replies to it.
-   r.pr is the reply it answers (replies.parent_reply_id). A reply whose parent is
-   gone (deleted, or hidden from me) is shown as a reply to the post.
+   r.pr is the reply it answers (replies.parent_reply_id). Deleting a reply deletes
+   every reply under it too (sql/reply-cascade.sql). A reply whose parent is hidden
+   from me (blocked) is shown as a reply to the post.
    ========================================================= */
+/* a reply's id plus the ids of every reply under it (its replies, theirs, …) */
+function replySubtreeIds(p,id){
+  const out=new Set([String(id)]);
+  const rep=p?.rep||[];
+  for(let grew=true; grew;){
+    grew=false;
+    for(const x of rep){
+      if(x.id && x.pr!=null && out.has(String(x.pr)) && !out.has(String(x.id))){ out.add(String(x.id)); grew=true; }
+    }
+  }
+  return out;
+}
 function replyIsVisible(r){ return !!r && !S.blocked.includes(r.u) && !!S.users[r.u]; }
 /* each reply once, even if a reload and a send both added it */
 function uniqReplies(list){
@@ -9362,10 +9378,12 @@ function pushReplyDetail(pid, rid){
       return;
     }
     $('#repOpen',s).disabled=false;
-    /* above: the post, then the replies this one answers */
+    /* above: what this one answers */
     const pu=S.users[p.u];
     const ancReps=replyAncestors(p,r).filter(replyIsVisible);
-    const anc=[{kind:'post',x:p},...ancReps.map(x=>({kind:'reply',x}))];
+    /* v14.25: only the one it answers — its parent reply, or the post for a reply to the post */
+    const parent=r.pr ? ancReps[ancReps.length-1] : null;
+    const anc=(parent && String(parent.id)===String(r.pr)) ? [{kind:'reply',x:parent}] : [{kind:'post',x:p}];
     chain.innerHTML=anc.map(({kind,x})=>{
       const au=S.users[x.u]||{name:'ユーザー',handle:''};
       const n=mediaListOf(x).length;
@@ -9487,24 +9505,32 @@ function openReplyMenu(ref, after){
         /* resolve again: a reload may have replaced the post while the menu was open */
         const cur=findReplyPair(ref); if(!cur) return;
         const {p, r:gone, i}=cur;
-        p.rep.splice(i,1); p.replies=p.rep.length;
-        haptic(12); syncCard(p); after&&after(); refreshInPlace();
+        /* v14.25: the replies under it go too (the server does the same: ON DELETE CASCADE) */
+        const doomed=gone.id ? replySubtreeIds(p,gone.id) : new Set();
+        const removed=gone.id ? p.rep.filter(x=>x.id && doomed.has(String(x.id))) : [gone];
+        if(gone.id) p.rep=p.rep.filter(x=>!(x.id && doomed.has(String(x.id))));
+        else p.rep.splice(i,1);
+        p.replies=p.rep.length;
+        haptic(12); syncCard(p); after&&after(); refreshInPlace(); repaintReplyScreens();
         if(!(CLOUD.enabled && gone.cloud && gone.id)){ toast('返信を削除しました'); return; }
 
-        REPLY_DELETING.add(gone.id);
+        const ids=removed.map(x=>x.id);
+        ids.forEach(id=>REPLY_DELETING.add(id));
         let ok=true;
         try{ await cloudDeleteReply(gone); }
         catch(e){ ok=false; cloudErr('delete reply',e); }
-        finally{ REPLY_DELETING.delete(gone.id); }
+        finally{ ids.forEach(id=>REPLY_DELETING.delete(id)); }
 
         const live=S.posts.find(x=>x.id===p.id)||p;
         if(!live.rep) live.rep=[];
         if(!ok){
-          /* the server still has it: put it back where it was in time order */
-          if(!live.rep.some(x=>x.id===gone.id)){
-            const at=live.rep.findIndex(x=>(x.ts||0)>(gone.ts||0));
-            if(at<0) live.rep.push(gone); else live.rep.splice(at,0,gone);
+          /* the server still has them: put them back where they were in time order */
+          for(const back of removed){
+            if(live.rep.some(x=>x.id===back.id)) continue;
+            const at=live.rep.findIndex(x=>(x.ts||0)>(back.ts||0));
+            if(at<0) live.rep.push(back); else live.rep.splice(at,0,back);
           }
+          repaintReplyScreens();
           live.replies=live.rep.length;
           syncCard(live); after&&after(); refreshInPlace();
           return;
