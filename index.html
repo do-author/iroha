@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.37';
+const APP_VER='14.38';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4057,6 +4057,8 @@ const CLOUD={
   rtQueue:[], rtSeq:0,
   dmChannel:null, dmChannelKey:'',
   postChannels:new Map(),
+  /* v14.38: private Broadcast channels (deletes) and the profile channel */
+  userChannel:null, postBc:new Map(), profileChannel:null, profileChannelKey:'', profileChTimer:0,
   /* What this device has learned is gone, shared by post detail and the 通知 tab so
      the two never disagree: deleted reply ids, and withdrawn likes as "postId:userKey".
      replyText: bodies of replies the 通知 tab shows but S.posts does not hold. */
@@ -4854,6 +4856,7 @@ function cloudApplyProfileRow(u){
   if(key==='me' && ['all','replied','fav'].includes(u.dm_policy)) S.who=u.dm_policy;
   S.users[key]=target;
   if(key!=='me') CLOUD.remoteUserIds.add(key);
+  cloudSyncProfileChannel();   /* v14.38: listen to this person's profile too */
   return target;
 }
 
@@ -5855,6 +5858,7 @@ async function cloudPollDiff(){
     /* an open post detail fetches its own replies and likes */
     $$('.screen[data-post]').forEach(sc=>sc._syncReplies?.());
     if(needRel || needDm) await cloudSync({rel:needRel,dm:needDm});
+    cloudSyncProfileChannel();   /* v14.38: people added by any path since */
   }finally{
     CLOUD.polling=false;
     auditAfter('30秒の確認');   /* v14.31: only when the sync check's auto switch is on */
@@ -5870,8 +5874,9 @@ async function cloudPollDiff(){
    - direct_chat_state: not listened to since v14.12 (same DELETE leak as below);
      the 30 s check picks up read / pin / hide changes from other devices
    - messages: filtered to my chats (cloudSyncDmChannel), applied in place
-   - profiles (UPDATE): applied in place when the person is shown here
-   - direct_chats: filtered to me; a new or deleted chat runs one full reload
+   - profiles (UPDATE): v14.38: only the people this device shows (filtered by
+     id, cloudSyncProfileChannel), applied in place
+   - direct_chats: new ones filtered to me; a new or deleted chat runs the DM sync
    - favorites / user_blocks / user_mutes: not listened to since v14.12 (their
      DELETE events would leak who undid what); the 30 s check picks them up
    - replies: one channel per open post-detail screen (cloudWatchPostReplies);
@@ -5882,9 +5887,17 @@ async function cloudPollDiff(){
      DELETEs would reach everyone and, as RLS does not apply to DELETE, show who
      withdrew which like; withdrawn likes are found by checking instead
      (cloudVerifyNoteTargets, cloudRefreshPostReplies).
-   DELETE events with a filter on a non-key column never arrive (replica identity
-   default), so deletes are subscribed without a filter; they carry only the
-   primary key, and are matched against ids already on this device.
+   Deletes (v14.38): Postgres Changes cannot send DELETE events to only the people
+   concerned (a filter on a non-key column needs replica identity full, and RLS is
+   not applied to DELETE), so everyone used to receive everyone's deletes. Now the
+   server sends a private Broadcast only to those concerned
+   (sql/realtime-private-deletes.sql), which realtime.messages' read rule limits:
+   - iroha:u:<my id> (cloudStartPrivateChannel): a message unsent or a chat deleted
+     in my chats, a notification of mine deleted
+   - iroha:post:<post id>, joined while that post's detail / reply screen is open
+     (cloudWatchPostReplies): a reply on it deleted. Replies on Home cards that are
+     not open are dropped by the light check, as before
+   Each carries only ids, matched against ids already on this device.
    Post detail and the 通知 tab share CLOUD.goneReplies / goneLikes and build
    their text from the same S.posts, so moving between them shows the same data.
    ========================================================= */
@@ -6046,12 +6059,35 @@ function cloudWatchPostReplies(screen,pid){
   for(const event of ['INSERT','UPDATE']){
     ch=ch.on('postgres_changes',{event,schema:'public',table:'replies',filter:`post_id=eq.${pid}`},sync);
   }
-  CLOUD.postChannels.set(screen,cloudRtSubscribe(ch));
+  CLOUD.postChannels.set(screen,{ch:cloudRtSubscribe(ch),pid:String(pid)});
+  cloudPostBroadcastJoin(String(pid));
+}
+/* v14.38: iroha:post:<id> — replies deleted on that post, sent only to people who can
+   see it. One channel per post, shared by its open screens (the topic is the name). */
+function cloudPostBroadcastJoin(pid){
+  let e=CLOUD.postBc.get(pid);
+  if(!e){
+    const ch=CLOUD.client.channel(`iroha:post:${pid}`,{config:{private:true}})
+      .on('broadcast',{event:'reply_deleted'},m=>{
+        cloudRtLog('broadcast','reply_deleted',m);
+        const id=m?.payload?.id; if(id) cloudRtReplyDeleted({old:{id}});
+      });
+    e={ch:cloudRtSubscribe(ch),n:0};
+    CLOUD.postBc.set(pid,e);
+  }
+  e.n++;
+}
+function cloudPostBroadcastLeave(pid){
+  const e=CLOUD.postBc.get(pid); if(!e) return;
+  if(--e.n>0) return;
+  CLOUD.client.removeChannel(e.ch);
+  CLOUD.postBc.delete(pid);
 }
 function cloudSweepPostChannels(){
-  for(const [screen,ch] of CLOUD.postChannels){
+  for(const [screen,v] of CLOUD.postChannels){
     if(screen.isConnected) continue;
-    CLOUD.client.removeChannel(ch);
+    CLOUD.client.removeChannel(v.ch);
+    cloudPostBroadcastLeave(v.pid);
     CLOUD.postChannels.delete(screen);
   }
 }
@@ -6068,7 +6104,7 @@ function cloudStartRealtime(){
 
   on('notifications','INSERT',`recipient_id=eq.${me}`,held(cloudRtNotification));
   on('notifications','UPDATE',`recipient_id=eq.${me}`,held(cloudRtNotification));
-  on('notifications','DELETE',null,held(cloudRtNotification));
+  /* v14.38: deletes arrive on my private Broadcast topic (cloudStartPrivateChannel) */
 
   /* v14.12: direct_chat_state is not listened to either. Its primary key is
      (chat_id, user_id), so its DELETE events would tell anyone whose chat state
@@ -6077,8 +6113,6 @@ function cloudStartRealtime(){
 
   on('direct_chats','INSERT',`user_a=eq.${me}`,cloudRtChat);
   on('direct_chats','INSERT',`user_b=eq.${me}`,cloudRtChat);
-  on('direct_chats','DELETE',null,cloudRtChat);
-  on('messages','DELETE',null,held(cloudRtMessageDeleted));
 
   /* v14.12: favorites / user_blocks / user_mutes are not listened to. Their primary
      keys are (owner, target) pairs and DELETE events skip RLS, so while they are in
@@ -6087,11 +6121,51 @@ function cloudStartRealtime(){
      arrive with the 30 s check. Subscribing to a table outside the publication
      would make the server refuse this whole channel. */
 
-  on('profiles','UPDATE',null,held(cloudRtProfile));
-  on('replies','DELETE',null,cloudRtReplyDeleted);
+  /* v14.38: profiles: a channel of its own, filtered to the people shown here
+     (cloudSyncProfileChannel); deleted replies: per open post (cloudWatchPostReplies) */
 
   CLOUD.channel=cloudRtSubscribe(ch,true);
   cloudSyncDmChannel();
+  cloudSyncProfileChannel();
+  void cloudStartPrivateChannel();
+}
+/* v14.38: my own private topic. The server sends here, and only here, the deletes
+   that concern me; realtime.messages' read rule lets only me join it. */
+async function cloudStartPrivateChannel(){
+  if(!CLOUD.enabled || !CLOUD.client || CLOUD.userChannel) return;
+  /* private channels are joined with my access token */
+  try{
+    const {data}=await CLOUD.client.auth.getSession();
+    const token=data?.session?.access_token;
+    if(token) await CLOUD.client.realtime.setAuth(token);
+  }catch(e){ console.warn('[iroha realtime] auth',e); }
+  if(CLOUD.userChannel || !CLOUD.enabled) return;
+  const on=(ch,event,fn)=>ch.on('broadcast',{event},m=>{ cloudRtLog('broadcast',event,m); const x=m?.payload||{}; if(x.id) fn(x); });
+  let ch=CLOUD.client.channel(`iroha:u:${CLOUD.userId}`,{config:{private:true}});
+  ch=on(ch,'message_deleted',x=>cloudRtApply(()=>cloudRtMessageDeleted({old:{id:x.id}})));
+  ch=on(ch,'chat_deleted',x=>cloudRtChat({old:{id:x.id}}));
+  ch=on(ch,'note_deleted',x=>cloudRtApply(()=>cloudRtNotification({old:{id:x.id}})));
+  CLOUD.userChannel=cloudRtSubscribe(ch);
+}
+/* v14.38: profile changes of exactly the people this device shows (100 ids a
+   filter), instead of everyone's. Rebuilt, a moment later, when that set changes. */
+function cloudSyncProfileChannel(){
+  clearTimeout(CLOUD.profileChTimer);
+  CLOUD.profileChTimer=setTimeout(()=>{
+    if(!CLOUD.enabled || !CLOUD.client || !CLOUD.channel) return;
+    const ids=[...new Set(Object.keys(S.users).map(k=>cloudKey(k)).filter(cloudRtIsUuid).map(String))].sort();
+    const key=ids.join(',');
+    if(key===CLOUD.profileChannelKey) return;
+    CLOUD.profileChannelKey=key;
+    if(CLOUD.profileChannel){ CLOUD.client.removeChannel(CLOUD.profileChannel); CLOUD.profileChannel=null; }
+    if(!ids.length) return;
+    let ch=CLOUD.client.channel(`iroha-prof-${++CLOUD.rtSeq}`);
+    for(let i=0;i<ids.length;i+=100){
+      ch=ch.on('postgres_changes',{event:'UPDATE',schema:'public',table:'profiles',filter:`id=in.(${ids.slice(i,i+100).join(',')})`},
+        p=>{ cloudRtLog('profiles',p?.eventType,p); cloudRtApply(()=>cloudRtProfile(p)); });
+    }
+    CLOUD.profileChannel=cloudRtSubscribe(ch);
+  },1500);
 }
 
 /* =========================================================
