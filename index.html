@@ -1297,8 +1297,8 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .pd-head .who > span{display:block; font-size:13px; color:var(--ink-3); font-weight:600; margin-top:1px}
 .pd-body{margin:16px 0 0; font-size:18px; font-weight:700; line-height:1.62; letter-spacing:.002em; white-space:pre-wrap; word-break:break-word}
 .pd-card .tag{margin-top:12px}
-.pd-stats{display:flex; align-items:center; gap:22px; margin-top:14px;
-  padding:13px 0; border-top:1px solid var(--line)}
+.pd-stats{display:flex; align-items:center; gap:22px; margin-top:6px;
+  padding:8px 0 13px}   /* v14.25: no line between the post and its numbers, like a feed card */
 .pd-stat{display:inline-flex; align-items:center; gap:9px; font-size:14.5px; font-weight:700; color:var(--ink-3);
   transition:color var(--dur-2) var(--ease-out), transform var(--dur-2) var(--spring)}
 .pd-stat:active{transform:scale(.92)}
@@ -1308,6 +1308,30 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .pd-stat.pop .hb{animation:heartPop 560ms var(--spring)}
 .pd-stat.pop .burst i{animation:sparkle 640ms var(--ease-out) forwards}
 .pd-sep{height:1px; background:var(--line)}
+/* v14.25: 「返信」 heading between two lines, above the reply list */
+.pd-rephead{padding:12px 18px; font-size:14px; font-weight:800; color:var(--ink)}
+.rep.rep-tap{cursor:pointer}
+/* reply screen: the post and the replies above, joined by a line, then the reply large */
+.rd-chain{background:var(--bg-elev); padding:14px 18px 0}
+[data-theme="night"] .screen .rd-chain{background:#1A162B}   /* the same as the post card under it */
+.rd-anc{display:grid; grid-template-columns:36px minmax(0,1fr); column-gap:12px; cursor:pointer}
+.rd-anc-rail{display:flex; flex-direction:column; align-items:center}
+.rd-anc-line{display:block; width:2px; flex:1 1 auto; min-height:14px; margin:6px 0 4px; border-radius:2px; background:var(--line)}
+.rd-anc-main{min-width:0; padding-bottom:14px}
+.rd-anc-body{margin:4px 0 0; font-size:15px; font-weight:600; line-height:1.6; white-space:pre-wrap; word-break:break-word;
+  display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden}
+.rd-anc-media{margin:4px 0 0; font-size:13px; font-weight:700; color:var(--ink-3)}
+.rd-chain + #rdFocus .pd-card{padding-top:4px}
+/* reply composer: what is being answered, above my input */
+.rc-target .compose-input-line{min-height:18px; margin-bottom:8px}
+.rc-target-head{display:flex; align-items:center; gap:6px; line-height:1.3; min-width:0}
+.rc-target-head b{font-size:15px; font-weight:800}
+.rc-target-head > span:not(.gtag){font-size:13px; color:var(--ink-3); font-weight:600}
+.rc-target-body{margin:4px 0 0; font-size:15.5px; font-weight:600; line-height:1.6; color:var(--ink-2);
+  white-space:pre-wrap; word-break:break-word;
+  display:-webkit-box; -webkit-line-clamp:6; -webkit-box-orient:vertical; overflow:hidden}
+.rc-target-media{margin:4px 0 0; font-size:13px; font-weight:700; color:var(--ink-3)}
+.rc-target-to{margin:10px 0 16px; font-size:13.5px; font-weight:700; color:var(--ink-3)}
 .rep-empty{padding:52px 24px; text-align:center; font-size:14.5px; font-weight:700; color:var(--ink-3); line-height:2}
 .rep{display:flex; gap:14px; padding:16px 17px; border-bottom:1px solid var(--line-soft)}
 .rep-main{flex:1 1 auto; min-width:0}
@@ -3947,7 +3971,7 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.24';
+const APP_VER='14.25';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4593,7 +4617,7 @@ function cloudSaveHomeWarmCache(){
         ts:Number(p.ts)||0,likes:Number(p.likes)||0,replies:Number(p.replies)||0,liked:!!p.liked,arch:!!p.arch,
         media:homeWarmMediaForCache(mediaListOf(p)),
         rep:(p.rep||[]).filter(r=>r?.cloud && r.id).slice(-HOME_WARM_CACHE_REPLIES).map(r=>({
-          id:r.id,u:r.u,t:r.t||'',to:r.to||null,ts:Number(r.ts)||0,likes:Number(r.likes)||0,liked:!!r.liked,
+          id:r.id,u:r.u,t:r.t||'',to:r.to||null,pr:r.pr||null,ts:Number(r.ts)||0,likes:Number(r.likes)||0,liked:!!r.liked,
           media:homeWarmMediaForCache(mediaListOf(r))
         }))
       }));
@@ -4645,7 +4669,7 @@ function cloudRestoreHomeWarmCache(){
         ts:Number(p.ts)||0,likes:Number(p.likes)||0,replies:Number(p.replies)||0,liked:!!p.liked,
         req:isPostRequested(p.id),arch:!!p.arch,cloud:true,
         rep:(Array.isArray(p.rep)?p.rep:[]).filter(r=>r && r.id && r.u).map(r=>{
-          const rr={id:r.id,u:r.u,t:String(r.t||''),to:r.to||null,ts:Number(r.ts)||0,
+          const rr={id:r.id,u:r.u,t:String(r.t||''),to:r.to||null,pr:r.pr||null,ts:Number(r.ts)||0,
             likes:Number(r.likes)||0,liked:!!r.liked,cloud:true};
           setMediaList(rr,homeWarmMediaFromCache(r.media));
           return rr;
@@ -4857,6 +4881,7 @@ async function cloudRefreshPostReplies(p){
       u:localKey(row.author_id),
       t:row.body||'',
       to:row.reply_to?localKey(row.reply_to):null,
+      pr:row.parent_reply_id||null,
       media:await cloudHydrateMedia(row.media),
       ts:new Date(row.created_at).getTime(),
       likes:likesByReply.get(row.id)||0,
@@ -5062,14 +5087,14 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
 
     const repsByPost=new Map();
     for(const r of replies){
-      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
+      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
         media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
         likes:likesByReply.get(r.id)||0,liked:myReplyLikes.has(r.id),cloud:true};
       if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
       if(S.users[rr.u]) S.users[rr.u].replies=(S.users[rr.u].replies||0)+1;
     }
     for(const r of extraReps){
-      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
+      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
         media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
         likes:0,liked:false,cloud:true};
       if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
@@ -5257,7 +5282,9 @@ function noteText(n){
   }
   if(n.kind==='reply'){
     const p=S.posts.find(x=>x.id===n.p), r=p?.rep?.find(x=>x.id===n.r);
-    return {t:`${un.name}があなたの投稿に返信しました`, s:(r?.t||CLOUD.replyText.get(n.r)||'').slice(0,80)};
+    /* v14.25: on someone else's post, the reply was to my reply */
+    const what=(p && p.u!=='me') ? '返信' : '投稿';
+    return {t:`${un.name}があなたの${what}に返信しました`, s:(r?.t||CLOUD.replyText.get(n.r)||'').slice(0,80)};
   }
   if(n.kind==='follow') return {t:`${un.name}があなたをフォローしました`, s:'フォロー'};
   return {t:'',s:''};
@@ -6042,7 +6069,7 @@ async function cloudSetPostLike(p){
 async function cloudCreateReply(p,r){
   if(!CLOUD.enabled||!p.cloud) return r;
   const stored=await cloudUploadAll(mediaListOf(r),{scope:'reply',limited:!!p.audience});
-  const q=await CLOUD.client.from('replies').insert({id:r.id,post_id:p.id,author_id:CLOUD.userId,body:r.t||'',reply_to:cloudKey(r.to)||null,media:mediaPayload(stored[0])||null}).select().single();
+  const q=await CLOUD.client.from('replies').insert({id:r.id,post_id:p.id,author_id:CLOUD.userId,body:r.t||'',reply_to:cloudKey(r.to)||null,parent_reply_id:r.pr||null,media:mediaPayload(stored[0])||null}).select().single();
   if(q.error) throw q.error;
   r.id=q.data.id;
   r.ts=q.data.created_at?new Date(q.data.created_at).getTime():r.ts;
@@ -7603,7 +7630,7 @@ function renderNotes(animate){
       const fresh=noteFresh.has(n.id);
       const newest=fresh&&firstFresh; if(fresh) firstFresh=false;
       return `
-      <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
+      <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${n.kind==='reply'&&n.r?` data-open-reply="${escAttr(n.r)}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
         <button class="av-tap" data-user="${n.u}" style="display:contents">${uav(n.u,48)}</button>
         <div class="row-main">
           <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(v.t)}</div>
@@ -7624,7 +7651,10 @@ function renderNotes(animate){
       const row=e.target.closest('[data-open]');
       if(row){
         const p=S.posts.find(x=>x.id===row.dataset.open);
-        if(p) pushPostDetail(p.id); else toast('この投稿は見つかりませんでした');
+        const rid=row.dataset.openReply;
+        /* v14.25: a reply notification opens the reply itself (X style) */
+        if(p && rid && (p.rep||[]).some(x=>x.id===rid)) pushReplyDetail(p.id,rid);
+        else if(p) pushPostDetail(p.id); else toast('この投稿は見つかりませんでした');
       }
     };
   };
@@ -8986,6 +9016,8 @@ function pushPostDetail(pid){
         </div>
       </div>
       <div class="pd-sep"></div>
+      <div class="pd-rephead">返信</div>
+      <div class="pd-sep"></div>
       <div id="repList"></div>
     </div>
     <div class="reply-dock">
@@ -9032,7 +9064,7 @@ function pushPostDetail(pid){
   const list=$('#repList',s);
   let paintedSig='';
   const replySig=()=>JSON.stringify([
-    (p.rep||[]).map(r=>[replyKey(r),r.u,r.t,r.to||'',r.ts,r.likes,!!r.liked,mediaListOf(r).length]),
+    (p.rep||[]).map(r=>[replyKey(r),r.u,r.t,r.to||'',r.pr||'',r.ts,r.likes,!!r.liked,mediaListOf(r).length]),
     S.blocked, S.muted
   ]);
   /* the like counter: cheap, so always brought up to date (v14.11) */
@@ -9113,12 +9145,17 @@ function pushPostDetail(pid){
     /* a background sync may already have fetched this reply from the server */
     if(!p.rep.some(x=>x.id===r.id)) p.rep.push(r);
     p.replies=p.rep.length;
-    paintReplies(true);
+    paintReplies(r.id);
     $('#pdRepCount',s).querySelector('.num').textContent=p.replies+'件の返信';
     syncCard(p);
+    repaintReplyScreens(s);
     quiet(()=>{ if($('#feed')) renderFeed(false); });
-    const sc=s.querySelector('.js-scroll');
-    raf(()=>sc.scrollTo({top:sc.scrollHeight, behavior:'smooth'}));
+    /* a reply to the post goes to the bottom of the list; a reply to a reply only
+       raises that reply's count */
+    if(!r.pr){
+      const sc=s.querySelector('.js-scroll');
+      raf(()=>sc.scrollTo({top:sc.scrollHeight, behavior:'smooth'}));
+    }
   });
   $('#repOpen',s).onclick=()=>{ haptic(7); openReply(null); };
   $('#pdRepCount',s).onclick=()=>{ haptic(7); openReply(null); };
@@ -9127,63 +9164,104 @@ function pushPostDetail(pid){
   function paintReplies(fresh){
     livePost();
     paintedSig=replySig();
-    const visibleRepEntries=(p.rep||[])
-      .map((r,i)=>({r,i}))
-      .filter(({r})=>!S.blocked.includes(r.u) && !!S.users[r.u]);
-    if(!visibleRepEntries.length){
+    /* v14.25: only the direct replies; replies to a reply live on that reply's screen */
+    const top=replyChildren(p,null).filter(replyIsVisible);
+    if(!top.length){
       list.innerHTML=`<div class="rep-empty">まだ返信がありません。<br>最初に声をかけてみよう。</div>`;
       return;
     }
-    list.innerHTML=visibleRepEntries.map(({r,i},visibleIndex)=>{
-      const ru=S.users[r.u], rk=escAttr(replyKey(r));
-      const replyHtml=`<div class="rep${fresh&&visibleIndex===visibleRepEntries.length-1?' fresh':''}" data-rep="${i}">
-        <button data-user="${r.u}" style="display:contents">${uav(r.u,36,r.av)}</button>
-        <div class="rep-main">
-          <div class="rep-line"><b>${esc(ru.name)}</b>${genderTag(ru)}
-            <span>@${esc(ru.handle)}</span><span class="dot-sep"></span>
-            <span data-ts="${r.ts}">${ago(r.ts)}</span>
-            <button class="p-more" data-repmore="${rk}" aria-label="その他">${I.dots}</button></div>
-          ${r.t?`<p class="rep-body">${r.to&&S.users[r.to]?`<span class="mention">@${esc(S.users[r.to].handle)}</span> `:''}${esc(r.t)}</p>`:''}
-          ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true,inlineVideo:true})}
-          <div class="rep-foot">
-            <button class="act" data-repreply="${rk}">${I.reply}<span class="num">返信</span></button>
-            <button class="act${r.liked?' liked':''}" data-replike="${rk}">
-              <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span><span class="num">${r.likes}</span>
-            </button>
-          </div>
-        </div>
-      </div>`;
-      if(!S.muted.includes(r.u)) return replyHtml;
-      const key=mutedReplyKey(p.id,r,i), expanded=MUTED_REPLY_EXPANDED.has(key);
-      return `<div class="muted-reply-shell${expanded?' open':''}">
-        <button class="muted-reply-toggle" data-mutedreply="${rk}" aria-expanded="${expanded?'true':'false'}">
-          <span>ミュート中のユーザーからの返信です</span>
-          <span class="muted-reply-chev">${I.chev}</span>
+    list.innerHTML=top.map((r,i)=>replyRowHTML(p,r,{fresh: fresh===true ? i===top.length-1 : (!!fresh && r.id===fresh)})).join('');
+    wireReplyList(list,{getPost:livePost, repaint:()=>refreshRepliesView(), replyTo:r=>setTarget(r)});
+  }
+  $('#tabsRoot').classList.add('post-detail-no-bg-slide');
+  push(s);
+}
+
+
+/* =========================================================
+   REPLY THREADS (v14.25)  —  X style: a post lists its direct replies; tapping a
+   reply opens that reply's own screen with the replies to it.
+   r.pr is the reply it answers (replies.parent_reply_id). A reply whose parent is
+   gone (deleted, or hidden from me) is shown as a reply to the post.
+   ========================================================= */
+function replyIsVisible(r){ return !!r && !S.blocked.includes(r.u) && !!S.users[r.u]; }
+function replyChildren(p,parent){
+  const rep=p?.rep||[];
+  if(parent) return parent.id ? rep.filter(x=>x.pr && x.pr===parent.id) : [];
+  const ids=new Set(rep.filter(x=>x.id).map(x=>String(x.id)));
+  return rep.filter(x=>!x.pr || !ids.has(String(x.pr)));
+}
+/* the chain above a reply, oldest first (the post itself is not included) */
+function replyAncestors(p,r){
+  const out=[], seen=new Set();
+  let cur=r;
+  while(cur && cur.pr && !seen.has(cur.pr)){
+    seen.add(cur.pr);
+    const up=(p.rep||[]).find(x=>x.id===cur.pr);
+    if(!up) break;
+    out.unshift(up); cur=up;
+  }
+  return out;
+}
+/* one reply row, as the post detail list has always drawn it; the 返信 button now
+   shows how many replies it has */
+function replyRowHTML(p,r,{fresh=false}={}){
+  const ru=S.users[r.u], rk=escAttr(replyKey(r));
+  const kids=replyChildren(p,r).filter(replyIsVisible).length;
+  /* replies made before threads kept only "@who" (no parent): keep showing it */
+  const mention=(r.to && !r.pr && S.users[r.to]) ? `<span class="mention">@${esc(S.users[r.to].handle)}</span> ` : '';
+  const replyHtml=`<div class="rep${fresh?' fresh':''}${r.id?' rep-tap':''}" data-rep="${rk}">
+    <button data-user="${r.u}" style="display:contents">${uav(r.u,36,r.av)}</button>
+    <div class="rep-main">
+      <div class="rep-line"><b>${esc(ru.name)}</b>${genderTag(ru)}
+        <span>@${esc(ru.handle)}</span><span class="dot-sep"></span>
+        <span data-ts="${r.ts}">${ago(r.ts)}</span>
+        <button class="p-more" data-repmore="${rk}" aria-label="その他">${I.dots}</button></div>
+      ${r.t?`<p class="rep-body">${mention}${esc(r.t)}</p>`:''}
+      ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true,inlineVideo:true})}
+      <div class="rep-foot">
+        <button class="act" data-repreply="${rk}">${I.reply}<span class="num">${kids}</span></button>
+        <button class="act${r.liked?' liked':''}" data-replike="${rk}">
+          <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span><span class="num">${r.likes}</span>
         </button>
-        ${expanded?replyHtml:''}
-      </div>`;
-    }).join('');
-    /* reply videos play in place like the home feed (動画1) */
-    wireFeedVideoButtons(list);
-    wireFeedMediaStability(list);
-    list.onclick=e=>{
-      const fvBox=e.target.closest('.media');
-      if(e.target.closest('[data-feed-video-play],[data-feed-video-expand],[data-feed-video-mute]') ||
-         (fvBox && fvBox.querySelector('video[data-feed-video]'))){ onPostClick(e); return; }
-      /* look replies up by key in the current post, never by painted position */
-      const findRep=k=>(livePost().rep||[]).find(x=>replyKey(x)===k);
-      const mt=e.target.closest('[data-mutedreply]');
-      if(mt){
-        const r=findRep(mt.dataset.mutedreply); if(!r) return;
-        const key=mutedReplyKey(p.id,r,p.rep.indexOf(r));
-        if(MUTED_REPLY_EXPANDED.has(key)) MUTED_REPLY_EXPANDED.delete(key); else MUTED_REPLY_EXPANDED.add(key);
-        haptic(5); paintReplies(); return;
-      }
-      const rm=e.target.closest('[data-repmore]');
-      if(rm){ e.stopPropagation(); openReplyMenu(`${pid}:${rm.dataset.repmore}`, ()=>refreshRepliesView()); return; }
-      const rr=e.target.closest('[data-repreply]');
-      if(rr){ const r=findRep(rr.dataset.repreply); if(!r) return; haptic(6); setTarget(r); return; }
-      const lk=e.target.closest('[data-replike]'); if(!lk) return;
+      </div>
+    </div>
+  </div>`;
+  if(!S.muted.includes(r.u)) return replyHtml;
+  const key=mutedReplyKey(p.id,r,(p.rep||[]).indexOf(r)), expanded=MUTED_REPLY_EXPANDED.has(key);
+  return `<div class="muted-reply-shell${expanded?' open':''}">
+    <button class="muted-reply-toggle" data-mutedreply="${rk}" aria-expanded="${expanded?'true':'false'}">
+      <span>ミュート中のユーザーからの返信です</span>
+      <span class="muted-reply-chev">${I.chev}</span>
+    </button>
+    ${expanded?replyHtml:''}
+  </div>`;
+}
+/* taps inside a reply list: video controls, muted toggle, …, 返信, like, and the
+   row itself (opens that reply's screen) */
+function wireReplyList(list,{getPost,repaint,replyTo}){
+  wireFeedVideoButtons(list);
+  wireFeedMediaStability(list);
+  list.onclick=e=>{
+    const fvBox=e.target.closest('.media');
+    if(e.target.closest('[data-feed-video-play],[data-feed-video-expand],[data-feed-video-mute]') ||
+       (fvBox && fvBox.querySelector('video[data-feed-video]'))){ onPostClick(e); return; }
+    const p=getPost();
+    /* look replies up by key in the current post, never by painted position */
+    const findRep=k=>(p.rep||[]).find(x=>replyKey(x)===k);
+    const mt=e.target.closest('[data-mutedreply]');
+    if(mt){
+      const r=findRep(mt.dataset.mutedreply); if(!r) return;
+      const key=mutedReplyKey(p.id,r,p.rep.indexOf(r));
+      if(MUTED_REPLY_EXPANDED.has(key)) MUTED_REPLY_EXPANDED.delete(key); else MUTED_REPLY_EXPANDED.add(key);
+      haptic(5); repaint(); return;
+    }
+    const rm=e.target.closest('[data-repmore]');
+    if(rm){ e.stopPropagation(); openReplyMenu(`${p.id}:${rm.dataset.repmore}`, ()=>repaint()); return; }
+    const rr=e.target.closest('[data-repreply]');
+    if(rr){ const r=findRep(rr.dataset.repreply); if(!r) return; haptic(6); replyTo(r); return; }
+    const lk=e.target.closest('[data-replike]');
+    if(lk){
       const r=findRep(lk.dataset.replike); if(!r) return;
       r.liked=!r.liked; r.likes+=r.liked?1:-1;
       cloudSetReplyLike(r).catch(e=>cloudErr('reply like',e));
@@ -9192,9 +9270,187 @@ function pushPostDetail(pid){
       lk.querySelector('.num').textContent=r.likes;
       if(r.liked){ lk.classList.remove('pop'); void lk.offsetWidth; lk.classList.add('pop');
         setTimeout(()=>lk.classList.remove('pop'),700); }
+      return;
+    }
+    if(e.target.closest('button,a,.media,video,audio,.mstrip')) return;
+    const row=e.target.closest('.rep[data-rep]');
+    if(row){
+      const r=findRep(row.dataset.rep);
+      if(r && r.id){ haptic(5); pushReplyDetail(p.id, r.id); }
+    }
+  };
+}
+/* after a reply was sent from one screen, bring every open post / reply screen up to date */
+function repaintReplyScreens(except){
+  $$('.screen[data-post]').forEach(sc=>{ if(sc!==except) sc._repaintReplies?.(); });
+}
+
+function pushReplyDetail(pid, rid){
+  let p=S.posts.find(x=>x.id===pid); if(!p) return;
+  const livePost=()=>{ const q=S.posts.find(x=>x.id===pid); if(q) p=q; return p; };
+  const focus=()=>(livePost().rep||[]).find(x=>x.id===rid)||null;
+  if(!focus()){ toast('この返信は見つかりませんでした'); return; }
+
+  const s=el(`<section class="screen" data-post="${escAttr(pid)}" data-reply="${escAttr(rid)}" data-owner="${escAttr(p.u)}">
+    <header class="navbar">
+      <div class="side"><button class="iconbtn js-back" aria-label="戻る">${I.back}</button></div>
+      <div class="ttl">返信</div>
+      <div class="side"><button class="iconbtn" id="rdMore" aria-label="その他">${I.dots}</button></div>
+    </header>
+    <div class="scroll flush withbar js-scroll">
+      <div class="rd-chain" id="rdChain"></div>
+      <div id="rdFocus"></div>
+      <div class="pd-sep"></div>
+      <div class="pd-rephead">返信</div>
+      <div class="pd-sep"></div>
+      <div id="repList"></div>
+    </div>
+    <div class="reply-dock">
+      <button class="reply-trigger" id="repOpen">
+        ${uav('me',34)}
+        <span>やさしく返信する…</span>
+        ${I.pencil}
+      </button>
+    </div>
+  </section>`);
+  const scroller=s.querySelector('.js-scroll');
+  const chain=$('#rdChain',s), focusBox=$('#rdFocus',s), list=$('#repList',s);
+  s.querySelector('.js-back').onclick=()=>{haptic(5);pop();};
+  wireScroll(scroller, s.querySelector('.navbar'));
+
+  const openReply=target=>{
+    const r0=target||focus(); if(!r0) return;
+    openReplyCompose(livePost(), r0, r=>{
+      livePost();
+      if(!p.rep.some(x=>x.id===r.id)) p.rep.push(r);
+      p.replies=p.rep.length;
+      paint(true);
+      syncCard(p);
+      repaintReplyScreens(s);
+      quiet(()=>{ if($('#feed')) renderFeed(false); });
+      if(r.pr===rid) raf(()=>scroller.scrollTo({top:scroller.scrollHeight, behavior:'smooth'}));
+    });
+  };
+  $('#repOpen',s).onclick=()=>{ haptic(7); openReply(null); };
+  $('#rdMore',s).onclick=()=>{
+    const r=focus(); if(!r) return;
+    openReplyMenu(`${pid}:${replyKey(r)}`, ()=>paint());
+  };
+
+  let paintedSig='';
+  const sig=()=>JSON.stringify([
+    (livePost().rep||[]).map(r=>[replyKey(r),r.u,r.t,r.pr||'',r.ts,r.likes,!!r.liked,mediaListOf(r).length]),
+    [p.t,p.u], S.blocked, S.muted
+  ]);
+  function paint(fresh){
+    livePost();
+    paintedSig=sig();
+    const r=focus();
+    if(!r || !replyIsVisible(r)){
+      chain.innerHTML='';
+      focusBox.innerHTML=`<div class="rep-empty">この返信は削除されたか、表示できません。</div>`;
+      list.innerHTML='';
+      $('#repOpen',s).disabled=true;
+      return;
+    }
+    $('#repOpen',s).disabled=false;
+    /* above: the post, then the replies this one answers */
+    const pu=S.users[p.u];
+    const anc=[{kind:'post',x:p},...replyAncestors(p,r).filter(replyIsVisible).map(x=>({kind:'reply',x}))];
+    chain.innerHTML=anc.map(({kind,x})=>{
+      const au=S.users[x.u]||{name:'ユーザー',handle:''};
+      const n=mediaListOf(x).length;
+      return `<div class="rd-anc" data-anc-${kind}="${escAttr(kind==='post'?p.id:x.id)}">
+        <div class="rd-anc-rail">${uav(x.u,36)}<i class="rd-anc-line"></i></div>
+        <div class="rd-anc-main">
+          <div class="rep-line"><b>${esc(au.name)}</b>${genderTag(au)}${au.handle?`<span>@${esc(au.handle)}</span>`:''}<span class="dot-sep"></span><span data-ts="${x.ts}">${ago(x.ts)}</span></div>
+          ${x.t?`<p class="rd-anc-body">${esc(x.t)}</p>`:''}
+          ${n?`<p class="rd-anc-media">${esc((MEDIA_LABEL[mediaListOf(x)[0].kind]||'メディア')+(n>1?`ほか${n-1}件`:''))}</p>`:''}
+        </div>
+      </div>`;
+    }).join('');
+    /* the reply itself, large, like the post on its detail screen */
+    const ru=S.users[r.u], kids=replyChildren(p,r).filter(replyIsVisible);
+    const mention=(r.to && !r.pr && S.users[r.to]) ? `<span class="mention">@${esc(S.users[r.to].handle)}</span> ` : '';
+    focusBox.innerHTML=`<div class="pd-card rd-focus">
+      <div class="pd-head">
+        <button data-user="${r.u}" style="display:contents">${uav(r.u,48)}</button>
+        <button class="who" data-user="${r.u}" style="text-align:left">
+          <b>${esc(ru.name)}${genderTag(ru)}</b><span data-ts="${r.ts}">${ago(r.ts)}</span>
+        </button>
+      </div>
+      ${r.t?`<p class="pd-body">${mention}${esc(r.t)}</p>`:''}
+      ${mediaGroupHTML(mediaListOf(r),{owner:r.u,feedStable:true,inlineVideo:true})}
+      <div class="pd-stats">
+        <button class="pd-stat" id="rdRepCount" type="button">${I.reply}<span class="num">${kids.length}件の返信</span></button>
+        <button class="pd-stat${r.liked?' liked':''}" id="rdLike">
+          <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span>
+          <span class="num">${r.likes}件のいいね</span>
+        </button>
+      </div>
+    </div>`;
+    wireFeedVideoButtons(focusBox);
+    wireFeedMediaStability(focusBox);
+    $('#rdRepCount',s).onclick=()=>{ haptic(7); openReply(null); };
+    const likeBtn=$('#rdLike',s);
+    likeBtn.onclick=()=>{
+      const cur=focus(); if(!cur) return;
+      cur.liked=!cur.liked; cur.likes+=cur.liked?1:-1;
+      cloudSetReplyLike(cur).catch(e=>cloudErr('reply like',e));
+      haptic(cur.liked?12:5);
+      likeBtn.classList.toggle('liked',cur.liked);
+      likeBtn.querySelector('.num').textContent=cur.likes+'件のいいね';
+      if(cur.liked){ likeBtn.classList.remove('pop'); void likeBtn.offsetWidth; likeBtn.classList.add('pop');
+        setTimeout(()=>likeBtn.classList.remove('pop'),700); }
+      repaintReplyScreens(s);
     };
+    /* below: the replies to it */
+    const shown=kids;
+    list.innerHTML = shown.length
+      ? shown.map((x,i)=>replyRowHTML(p,x,{fresh:fresh && i===shown.length-1})).join('')
+      : `<div class="rep-empty">まだ返信がありません。<br>最初に声をかけてみよう。</div>`;
+    wireReplyList(list,{getPost:livePost, repaint:()=>paint(), replyTo:x=>openReply(x)});
   }
-  $('#tabsRoot').classList.add('post-detail-no-bg-slide');
+
+  s.addEventListener('click',e=>{
+    const fv=e.target.closest('[data-feed-video-play],[data-feed-video-expand],[data-feed-video-mute]');
+    if(fv && focusBox.contains(fv)){ onPostClick(e); return; }
+    const us=e.target.closest('button[data-user]');
+    if(us){ pushProfile(us.dataset.user); return; }
+    const ap=e.target.closest('[data-anc-post]');
+    if(ap){ haptic(5); pushPostDetail(pid); return; }
+    const ar=e.target.closest('[data-anc-reply]');
+    if(ar){ haptic(5); pushReplyDetail(pid, ar.dataset.ancReply); }
+  });
+
+  paint();
+  /* the same hooks post detail has: background reloads (Realtime / poll / push)
+     fetch this post's replies and repaint only if something changed */
+  s._repaintReplies=()=>{ if(s.isConnected && sig()!==paintedSig) paint(); };
+  let syncRun=null;
+  const syncFromServer=(force=false)=>{
+    if(!CLOUD.enabled) return Promise.resolve();
+    if(syncRun) return syncRun;
+    syncRun=(async()=>{
+      try{
+        const cur=livePost();
+        await cloudRefreshPostReplies(cur);
+        const now=livePost();
+        if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; }
+        dropDeletingReplies(now);
+        if(s.isConnected && (force || sig()!==paintedSig)) paint();
+      }finally{ syncRun=null; }
+    })();
+    return syncRun;
+  };
+  s._syncReplies=()=>syncFromServer().catch(e=>console.warn('[iroha cloud] reply detail',e));
+  s._syncReplies();
+  cloudWatchPostReplies(s,pid);
+  attachPTR(scroller,s,async()=>{
+    if(CLOUD.enabled){
+      try{ await syncFromServer(true); }catch(e){ cloudErr('refresh replies',e); }
+    }else if(s.isConnected) paint();
+  });
   push(s);
 }
 
@@ -9292,13 +9548,16 @@ function focusAfterModalShown(modal, field){
    ========================================================= */
 function openReplyCompose(p, toReply, done){
   if($('#replyM')) return;
-  /* answering a reply quotes that reply; answering the post quotes the post */
+  /* v14.25: the post composer (openCompose) as the base, with what is being answered
+     on top: its author, text and a "返信先: @handle" line, joined to my input by the
+     rail line (X style). Answering a reply makes it a reply to that reply. */
   const toUid = toReply ? toReply.u : null;
-  const target = toUid && S.users[toUid] ? S.users[toUid] : null;
   const src  = toReply || p;
-  const srcU = S.users[src.u] || {name:'このユーザー'};
-  const raw  = src.t || (src.media ? MEDIA_LABEL[src.media.kind]+'の投稿' : '');
-  const quoted = raw.slice(0,60) + (raw.length>60 ? '…' : '');
+  const srcU = S.users[src.u] || {name:'このユーザー',handle:''};
+  const srcMedia = mediaListOf(src);
+  const mediaNote = srcMedia.length
+    ? (MEDIA_LABEL[srcMedia[0].kind]||'メディア') + (srcMedia.length>1 ? `ほか${srcMedia.length-1}件` : '')
+    : '';
 
   const m=el(`<div class="modal" id="replyM">
     <header class="navbar">
@@ -9307,31 +9566,34 @@ function openReplyCompose(p, toReply, done){
       <div class="side" style="justify-content:flex-end"><button class="txtbtn accent" id="rcGo" disabled>返信</button></div>
     </header>
     <div class="scroll js-scroll">
+      <div class="compose-input-grid rc-target">
+        <div class="compose-input-rail">
+          ${uav(src.u,40)}
+          <div class="compose-input-line"></div>
+        </div>
+        <div class="compose-input-main">
+          <div class="rc-target-head"><b>${esc(srcU.name)}</b>${genderTag(srcU)}${srcU.handle?`<span>@${esc(srcU.handle)}</span>`:''}<span class="dot-sep"></span><span>${ago(src.ts)}</span></div>
+          ${src.t?`<p class="rc-target-body">${esc(src.t)}</p>`:''}
+          ${mediaNote?`<p class="rc-target-media">${esc(mediaNote)}</p>`:''}
+          ${srcU.handle?`<p class="rc-target-to">返信先: <span class="mention">@${esc(srcU.handle)}</span></p>`:''}
+        </div>
+      </div>
       <div class="compose-input-grid">
         <div class="compose-input-rail">
           ${uav('me',40)}
           <div class="compose-input-line"></div>
         </div>
         <div class="compose-input-main">
-          <textarea class="compose-text" id="rcText" maxlength="140" rows="4"
-            placeholder="${target?esc(honor(target.name))+'へ、いまの言葉を。':'思ったことを、そのまま。'}"></textarea>
+          <textarea class="compose-text" id="rcText" maxlength="140" rows="4" placeholder="返信を書く"></textarea>
           <div class="compose-tools">
-            <div class="attachrow">
-              <button class="attbtn" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}</button>
-              <button class="attbtn" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}</button>
-            </div>
             <div class="compose-count" id="rcCnt">0/140</div>
           </div>
           <div id="rcAtt"></div>
         </div>
       </div>
-      <h4 style="margin:18px 0 10px;font-size:13px;font-weight:800">返信先</h4>
-      <div class="rc-quote">
-        ${uav(src.u,32)}
-        <div>
-          <b>${esc(honor(srcU.name))}${toReply?'の返信に返信':'の投稿に返信'}</b>
-          ${quoted?`<span>${esc(quoted)}</span>`:''}
-        </div>
+      <div class="tagpick attpick cm-optrow" style="margin-top:18px">
+        <button class="attbtn attbtn-rect attbtn-icon" data-att="media" aria-label="画像・動画を追加" title="画像・動画">${I.camera}</button>
+        <button class="attbtn attbtn-rect attbtn-icon" data-att="audio" aria-label="音声を追加" title="音声">${I.mic}</button>
       </div>
       <p class="safety" style="margin-top:22px">${I.shield}<span>出会い募集・連絡先・金銭要求の投稿は禁止です</span></p>
     </div>
@@ -9360,7 +9622,7 @@ function openReplyCompose(p, toReply, done){
              <button class="x" data-rc-att-x="${i}" aria-label="取り消す">${I.close}</button>
              ${mediaHTML(a,{forceShow:true})}
            </div>`).join('')}</div>
-         ${atts.length>1?`<p class="atthint">${atts.length}件 · 横にスワイプして見られます</p>`:''}`
+         ${atts.length>1?`<p class="atthint">${atts.length}枚 · 横にスワイプして見られます</p>`:''}`
       : '';
     attBox.querySelectorAll('[data-rc-att-x]').forEach(b=>b.onclick=()=>{
       haptic(6); stopAudio();
@@ -9393,7 +9655,7 @@ function openReplyCompose(p, toReply, done){
     const t=ta.value.trim();
     if(!t && !atts.length) return;
     sending=true; sync();
-    const r={id:newRowId(),u:'me', t, to:toUid||null, ts:Date.now(), likes:0, liked:false};
+    const r={id:newRowId(),u:'me', t, to:toUid||null, pr:(toReply&&toReply.id)||null, ts:Date.now(), likes:0, liked:false};
     setMediaList(r,atts);
     try{ await cloudCreateReply(p,r); }
     catch(e){ sending=false; sync(); cloudErr('reply',e); toast('返信を送れませんでした'); return; }
@@ -13531,7 +13793,7 @@ async function cloudAddPostRows(rows){
   likes.forEach(x=>{ likeCount.set(x.post_id,(likeCount.get(x.post_id)||0)+1); if(x.user_id===me) myLikes.add(x.post_id); });
   const repsByPost=new Map();
   for(const r of reps){
-    const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,
+    const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
       media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),likes:0,liked:false,cloud:true};
     if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]);
     repsByPost.get(r.post_id).push(rr);
