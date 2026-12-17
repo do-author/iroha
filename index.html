@@ -3978,7 +3978,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.26';
+const APP_VER='14.27';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4918,7 +4918,7 @@ function cloudApplyPostLikes(p,rows){
   p.likes=likes; p.liked=liked;
   const likers=new Set(rows.map(x=>localKey(x.user_id)));
   S.notes.like.forEach(n=>{
-    if(n.kind!=='like' || n.p!==p.id) return;
+    if(n.kind!=='like' || n.r || n.p!==p.id) return;   /* v14.27: a like on a reply is not a post like */
     if(likers.has(n.u)) CLOUD.goneLikes.delete(`${p.id}:${n.u}`);
     else CLOUD.goneLikes.add(`${p.id}:${n.u}`);
   });
@@ -5285,6 +5285,11 @@ function noteText(n){
   const un=S.users[n.u]||{name:'ユーザー'};
   if(n.kind==='like'){
     const p=S.posts.find(x=>x.id===n.p);
+    /* v14.27: reply_id set → a like on my reply (a reply to a post or to a reply) */
+    if(n.r){
+      const r=p?.rep?.find(x=>x.id===n.r);
+      return {t:`${un.name}があなたの返信にいいねしました`, s:(r?.t||CLOUD.replyText.get(String(n.r))||'').slice(0,80)};
+    }
     return {t:`${un.name}があなたの投稿にいいねしました`, s:p?`「${(p.t||'').slice(0,18)}」`:''};
   }
   if(n.kind==='reply'){
@@ -5296,9 +5301,13 @@ function noteText(n){
   if(n.kind==='follow') return {t:`${un.name}があなたをフォローしました`, s:'フォロー'};
   return {t:'',s:''};
 }
+/* CLOUD.goneLikes key: post + liker, or (v14.27) reply + liker for a like on a reply */
+function noteLikeKey(pid,rid,uid){ return rid ? `r:${rid}:${uid}` : `${pid}:${uid}`; }
 /* a notification whose like was withdrawn or whose reply was deleted is not shown */
 function noteIsGone(n){
-  if(n?.kind==='like') return CLOUD.goneLikes.has(`${n.p}:${n.u}`);
+  if(n?.kind==='like') return n.r
+    ? (CLOUD.goneReplies.has(String(n.r)) || CLOUD.goneLikes.has(noteLikeKey(n.p,n.r,n.u)))
+    : CLOUD.goneLikes.has(noteLikeKey(n.p,null,n.u));
   if(n?.kind==='reply') return !!n.r && CLOUD.goneReplies.has(n.r);
   return false;
 }
@@ -5332,21 +5341,32 @@ function noteViewSig(){
   return JSON.stringify(['like','reply'].map(k=>visibleNotes(k).map(n=>{ const v=noteText(n); return [n.id,v.t,v.s]; })));
 }
 /* Check that the likes and replies the notifications point at still exist
-   (2 requests at most), and keep the bodies of replies S.posts does not hold. */
+   (3 requests at most), and keep the bodies of replies S.posts does not hold.
+   v14.27: a like row with reply_id is a like on a reply: checked in reply_likes,
+   and its reply's body is kept like a reply notification's. */
 async function cloudVerifyNoteTargets(rows){
   const sb=CLOUD.client;
-  const likeRows=rows.filter(n=>n.kind==='like' && n.post_id && n.actor_id);
+  const likeRows=rows.filter(n=>n.kind==='like' && !n.reply_id && n.post_id && n.actor_id);
   const postIds=[...new Set(likeRows.map(n=>n.post_id))];
   const actorIds=[...new Set(likeRows.map(n=>n.actor_id))];
-  const replyIds=[...new Set(rows.filter(n=>n.kind==='reply' && n.reply_id).map(n=>n.reply_id))];
-  const [likes,reps]=await Promise.all([
+  const rlikeRows=rows.filter(n=>n.kind==='like' && n.reply_id && n.actor_id);
+  const rlikeIds=[...new Set(rlikeRows.map(n=>n.reply_id))];
+  const rlikeActors=[...new Set(rlikeRows.map(n=>n.actor_id))];
+  const replyIds=[...new Set(rows.filter(n=>(n.kind==='reply'||n.kind==='like') && n.reply_id).map(n=>n.reply_id))];
+  const [likes,rlikes,reps]=await Promise.all([
     postIds.length ? cloudRows(sb.from('post_likes').select('post_id,user_id').in('post_id',postIds).in('user_id',actorIds)) : [],
+    rlikeIds.length ? cloudRows(sb.from('reply_likes').select('reply_id,user_id').in('reply_id',rlikeIds).in('user_id',rlikeActors)) : [],
     replyIds.length ? cloudRows(sb.from('replies').select('id,body').in('id',replyIds)) : []
   ]);
   const liked=new Set(likes.map(x=>`${x.post_id}:${x.user_id}`));
   for(const n of likeRows){
-    const key=`${n.post_id}:${localKey(n.actor_id)}`;
+    const key=noteLikeKey(n.post_id,null,localKey(n.actor_id));
     if(liked.has(`${n.post_id}:${n.actor_id}`)) CLOUD.goneLikes.delete(key); else CLOUD.goneLikes.add(key);
+  }
+  const rliked=new Set(rlikes.map(x=>`${x.reply_id}:${x.user_id}`));
+  for(const n of rlikeRows){
+    const key=noteLikeKey(n.post_id,n.reply_id,localKey(n.actor_id));
+    if(rliked.has(`${n.reply_id}:${n.actor_id}`)) CLOUD.goneLikes.delete(key); else CLOUD.goneLikes.add(key);
   }
   const alive=new Map(reps.map(r=>[String(r.id),r]));
   for(const id of replyIds){
@@ -5372,7 +5392,7 @@ async function cloudApplyNotificationRows(rows){
   }
 }
 /* Light refresh for opening the 通知 tab: notifications only (1 request, plus at
-   most 2 checks and missing profiles), not the whole app. */
+   most 3 checks and missing profiles), not the whole app. */
 async function cloudRefreshNotes(){
   if(!CLOUD.enabled) return;
   CLOUD.notesRefreshing++;
@@ -5701,8 +5721,9 @@ async function cloudRtNotification(payload){
   }
   if(S.blocked.includes(actor) || !S.users[actor]) return;
   /* a new like notification means the like exists (again) */
-  if(n.kind==='like' && payload.eventType==='INSERT') CLOUD.goneLikes.delete(`${n.post_id}:${actor}`);
-  if(n.kind==='reply' && n.reply_id && !CLOUD.replyText.has(String(n.reply_id))){
+  if(n.kind==='like' && payload.eventType==='INSERT') CLOUD.goneLikes.delete(noteLikeKey(n.post_id,n.reply_id,actor));
+  /* the reply's body for a reply notification, or (v14.27) a like on my reply */
+  if((n.kind==='reply'||n.kind==='like') && n.reply_id && !CLOUD.replyText.has(String(n.reply_id))){
     const p=S.posts.find(x=>x.id===n.post_id);
     if(!p?.rep?.some(x=>x.id===n.reply_id)){
       const rows=await cloudRows(CLOUD.client.from('replies').select('id,body').eq('id',n.reply_id).limit(1));
@@ -7640,7 +7661,7 @@ function renderNotes(animate){
       const fresh=noteFresh.has(n.id);
       const newest=fresh&&firstFresh; if(fresh) firstFresh=false;
       return `
-      <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${n.kind==='reply'&&n.r?` data-open-reply="${escAttr(n.r)}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
+      <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${(n.kind==='reply'||n.kind==='like')&&n.r?` data-open-reply="${escAttr(n.r)}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
         <button class="av-tap" data-user="${n.u}" style="display:contents">${uav(n.u,48)}</button>
         <div class="row-main">
           <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(v.t)}</div>
@@ -7662,7 +7683,8 @@ function renderNotes(animate){
       if(row){
         const p=S.posts.find(x=>x.id===row.dataset.open);
         const rid=row.dataset.openReply;
-        /* v14.25: a reply notification opens the reply itself (X style) */
+        /* v14.25: a reply notification opens the reply itself (X style);
+           v14.27: so does a like on my reply */
         if(p && rid && (p.rep||[]).some(x=>x.id===rid)) pushReplyDetail(p.id,rid);
         else if(p) pushPostDetail(p.id); else toast('この投稿は見つかりませんでした');
       }
