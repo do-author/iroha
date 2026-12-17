@@ -3978,7 +3978,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.27';
+const APP_VER='14.28';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -14472,27 +14472,33 @@ function openFirstSetup(prefill={}){
    KEYBOARD (v14.26)  —  iOS: when the keyboard opens, Safari pans the whole page up
    to show the field, which pushed the top bar off screen. What each screen does:
    - post composer (#composeM): nothing — it was already fine
-   - reply composer (#replyM): the page is left to pan as iOS wants (no jolt), and
-     only its top bar (キャンセル / 返信) follows the pan, so it stays visible
-   - everything else (DM, search, profile edit, …): #app is sized to the visual
+   - reply composer (#replyM) and DM (v14.28): the page is left to pan as iOS wants
+     (no jolt), and only the screen's top bar follows the pan, so it stays visible.
+     In DM the pan lifts the list and the input together, so the newest message
+     stays right above the input. (v14.27 sized #app to the visual viewport in DM
+     too; in the home-screen app on a real iPhone that left DM blank and unscrollable.)
+   - everything else (search, profile edit, …): #app is sized to the visual
      viewport (what is visible above the keyboard). Top bars stay put and bottom bars
-     sit on the keyboard. In DM the list is scrolled to the newest message when the
-     keyboard comes up. While it is open the safe-area gap under bottom bars is dropped
-     (the keyboard covers the home indicator), the tab bar is hidden and the night
-     skies keep their full height, so DM looks the same.
+     sit on the keyboard. While it is open the safe-area gap under bottom bars is
+     dropped (the keyboard covers the home indicator), the tab bar is hidden and the
+     night skies keep their full height. (DM is in 'bar' mode since v14.28, so the
+     DM part of the 'fit' code below — keeping a focused thread at the bottom — no
+     longer runs; DM scrolls to the newest message in the 'bar' branch instead.)
    ========================================================= */
-const KB={open:false, mode:'', raf:0, stickUntil:0};
+const KB={open:false, mode:'', raf:0, stickUntil:0, bar:null};
+/* the screen whose top bar follows the pan ('bar' mode) */
+function kbBarHost(){ return document.activeElement?.closest?.('#replyM, .screen[data-chat]')||null; }
 function kbMode(){
   const a=document.activeElement;
   if(a?.closest?.('#composeM')) return 'none';
-  if(a?.closest?.('#replyM')) return 'bar';
+  if(kbBarHost()) return 'bar';
   return 'fit';
 }
 function kbReset(){
   const app=document.getElementById('app');
   if(app){ app.style.top=''; app.style.height=''; app.style.bottom=''; }
   document.documentElement.classList.remove('kb-open');
-  const nav=document.querySelector('#replyM > .navbar'); if(nav) nav.style.transform='';
+  if(KB.bar){ KB.bar.style.transform=''; KB.bar=null; }
 }
 function kbApply(){
   KB.raf=0;
@@ -14508,8 +14514,19 @@ function kbApply(){
 
   if(mode==='bar'){
     /* follow the pan with the bar alone: no layout change, nothing else moves */
-    const nav=document.querySelector('#replyM > .navbar');
+    const nav=kbBarHost()?.querySelector(':scope > .navbar')||null;
+    if(KB.bar && KB.bar!==nav){ KB.bar.style.transform=''; }
+    KB.bar=nav;
     if(nav) nav.style.transform = vv.offsetTop>0 ? `translate3d(0,${Math.round(vv.offsetTop)}px,0)` : '';
+    /* DM: open on the newest message (the list keeps its size; only the pan moves it) */
+    const th=kbBarHost()?.querySelector(':scope > .thread')||null;
+    if(th){
+      if(opening){
+        KB.stickUntil=performance.now()+700;
+        setTimeout(kbSchedule,180); setTimeout(kbSchedule,420); setTimeout(kbSchedule,720);
+      }
+      if(performance.now()<KB.stickUntil) th.scrollTop=th.scrollHeight;
+    }
     return;
   }
 
