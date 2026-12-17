@@ -3913,6 +3913,16 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
   box-shadow:none !important;
   text-shadow:none !important;
 }
+
+/* v14.22 検索: ユーザー / 投稿 / 画像・動画 のタブ（プロフィールのタブと同じ見た目）と続きの読み込み */
+.search-tabs{margin:2px 12px 8px}
+.search-tabs[hidden]{display:none}
+.search-list.is-results{padding:6px 12px 0}
+.search-list.is-results .row{margin:0 -12px}
+.search-foot{padding:6px 12px 28px; text-align:center}
+.search-more{display:inline-block; padding:10px 14px; font-size:13px; font-weight:700; color:var(--ink-3);
+  background:none; border:0; font-family:inherit}
+.search-retry{color:var(--ink-2); text-decoration:underline; cursor:pointer}
 </style>
 </head>
 <body>
@@ -3937,7 +3947,7 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.21';
+const APP_VER='14.22';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -10278,35 +10288,218 @@ function pushEdit(){
 /* =========================================================
    SEARCH
    ========================================================= */
+/* v14.22: the search screen asks the server (sql/search.sql).
+   Results are split into ユーザー / 投稿 / 画像・動画, newest first, 30 at a time;
+   reaching the bottom loads the next 30. Blocks (both ways), audience, archived
+   posts and hidden bots are left out by the tables' own read rules (RLS);
+   withdrawn accounts are left out by the search functions. Muted people are shown.
+   Posts found here are marked profileOnly, so they never enter the Home feed.
+   Without the cloud (demo / offline) it searches what is already loaded. */
+const SEARCH_PAGE=30;
+const SEARCH_TABS=[{id:'users',label:'ユーザー'},{id:'posts',label:'投稿'},{id:'media',label:'画像・動画'}];
+function searchUserRowHTML(id){
+  const u=S.users[id]; if(!u) return '';
+  return `<div class="row tapable" data-su="${escAttr(id)}">
+    ${uav(id,48)}
+    <div class="row-main">
+      <div class="row-t">${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
+      <div class="row-s">@${esc(u.handle||'')}</div>
+    </div>
+  </div>`;
+}
+/* the same tiles as the profile 画像・動画 grid (profileMediaGridHTML), without the wrapper,
+   so a later page can be appended to the grid that is already on screen */
+function searchMediaTilesHTML(posts){
+  return profileMediaItems(posts).map(({p,m})=>
+    `<div class="mstrip-item" data-media-owner="${escAttr(p.u)}">${mediaHTML(m,{owner:p.u,postFiltered:!!p.filtered,stripped:true,feedStable:true,noVideoAdornment:true,loadPriority:'auto'})}</div>`
+  ).join('');
+}
+function searchLocal(kind,v){
+  const lower=v.toLowerCase();
+  if(kind==='users'){
+    const handleOnly=/^[@＠]/.test(v);
+    const w=(handleOnly?v.slice(1):v).trim().toLowerCase();
+    if(!w) return [];
+    return Object.values(S.users)
+      .filter(u=>u && u.isActive!==false && !S.blocked.includes(u.id) &&
+        ((u.handle||'').toLowerCase().includes(w) || (!handleOnly && (u.name||'').toLowerCase().includes(w))))
+      .map(u=>u.id);
+  }
+  return S.posts
+    .filter(p=>!p.arch && !S.blocked.includes(p.u) && S.users[p.u] && S.users[p.u].isActive!==false &&
+      (p.t||'').toLowerCase().includes(lower) &&
+      (kind!=='media' || profileMediaItems([p]).length>0))
+    .sort((a,b)=>(b.ts||0)-(a.ts||0))
+    .map(p=>p.id);
+}
 function pushSearch(){
   const s=el(`<section class="screen">
     <header class="navbar">
       <div class="side"><button class="iconbtn js-back" aria-label="戻る">${I.back}</button></div>
-      <div class="searchbar" style="margin-right:8px">${I.search}<input id="sq" placeholder="投稿やユーザーを検索" autocomplete="off"></div>
+      <div class="searchbar" style="margin-right:8px">${I.search}<input id="sq" placeholder="ユーザーID・名前・投稿を検索" autocomplete="off"></div>
     </header>
-    <div class="scroll js-scroll"><div class="sec-h" id="sqHead">最近の投稿</div><div id="sqList"></div></div>
+    <div class="scroll js-scroll">
+      <div class="utabs search-tabs" id="sqTabs" hidden>
+        ${SEARCH_TABS.map((t,i)=>`<button class="utab${i===0?' on':''}" data-st="${t.id}">${t.label}</button>`).join('')}
+        <div class="uind" id="sqInd"></div>
+      </div>
+      <div class="sec-h" id="sqHead">最近の投稿</div>
+      <div class="search-list" id="sqList"></div>
+      <div class="search-foot" id="sqFoot"></div>
+    </div>
   </section>`);
   s.querySelector('.js-back').onclick=()=>{haptic(5);pop();};
-  wireScroll(s.querySelector('.js-scroll'), s.querySelector('.navbar'));
-  const list=$('#sqList',s), head=$('#sqHead',s), q=$('#sq',s);
-  let lastSig=null;
-  const paint=()=>{
+  const scroller=s.querySelector('.js-scroll');
+  wireScroll(scroller, s.querySelector('.navbar'));
+  const list=$('#sqList',s), head=$('#sqHead',s), q=$('#sq',s), tabs=$('#sqTabs',s), ind=$('#sqInd',s), foot=$('#sqFoot',s);
+  const cloud=()=>!!(CLOUD.enabled && CLOUD.client);
+  let query='', tab='users', gen=0, data={};
+  const fresh=()=>({ids:[],started:false,loading:false,done:false,failed:false,offset:0,cursor:null});
+  const reset=()=>{ data={users:fresh(),posts:fresh(),media:fresh()}; };
+  reset();
+
+  const postsOf=ids=>ids.map(id=>S.posts.find(p=>p.id===id)).filter(Boolean);
+  const itemsHTML=(kind,ids)=>{
+    if(kind==='users') return ids.filter(id=>!S.blocked.includes(id)).map(searchUserRowHTML).join('');
+    if(kind==='posts') return postsOf(ids).map(p=>miniPost(p)).join('');
+    return searchMediaTilesHTML(postsOf(ids));
+  };
+  const emptyHTML=kind=>`<div class="empty"><h3>見つかりませんでした</h3><p>${
+    kind==='users'?'ユーザーID（@から始まる）か名前の一部で探せます'
+    :kind==='media'?'画像・動画のついた投稿は見つかりませんでした':'別のことばで探してみてください'}</p></div>`;
+  const wireList=()=>{ wireCarousels(list); wireFeedMediaStability(list); };
+
+  const paintFoot=()=>{
+    const st=data[tab];
+    if(!query || !st){ foot.innerHTML=''; return; }
+    if(st.loading) foot.innerHTML=`<div class="search-more">読み込んでいます…</div>`;
+    else if(st.failed) foot.innerHTML=`<button class="search-more search-retry" type="button">読み込めませんでした。もう一度読み込む</button>`;
+    else foot.innerHTML='';
+  };
+  foot.onclick=e=>{
+    if(!e.target.closest('.search-retry')) return;
+    haptic(5); data[tab].failed=false; loadMore(tab);
+  };
+
+  /* whole list for the current tab */
+  const paintAll=()=>{
+    if(!query){
+      const recent=S.posts.filter(p=>!p.profileOnly && !S.blocked.includes(p.u) && !!S.users[p.u]).slice(0,6);
+      list.innerHTML=recent.map(p=>postCard(p)).join('') || `<div class="empty"><h3>まだ投稿はありません</h3><p>ユーザーID・名前・ことばで探せます</p></div>`;
+      revealAll(list); wireList(); paintFoot();
+      return;
+    }
+    const st=data[tab];
+    const html=itemsHTML(tab,st.ids);
+    if(!html){
+      list.innerHTML = st.done ? emptyHTML(tab) : '';
+    }else{
+      list.innerHTML = tab==='media' ? `<div class="mstrip pgrid"><div class="mstrip-track">${html}</div></div>` : html;
+    }
+    wireList(); paintFoot();
+  };
+  /* a later page: add to what is already on screen */
+  const paintMore=(kind,ids)=>{
+    if(kind!==tab) return;
+    const html=itemsHTML(kind,ids);
+    const track=kind==='media' ? list.querySelector('.mstrip-track') : null;
+    if(!html || (kind==='media' && !track) || (kind!=='media' && !list.querySelector('[data-su],.card'))){ paintAll(); return; }
+    (track||list).insertAdjacentHTML('beforeend',html);
+    wireList(); paintFoot();
+  };
+
+  async function loadMore(kind){
+    const st=data[kind];
+    if(!query || st.loading || st.done || st.failed) return;
+    const my=gen, v=query, first=!st.started;
+    st.started=true;
+    if(!cloud()){
+      st.ids=searchLocal(kind,v); st.done=true;
+      if(kind===tab) paintAll();
+      return;
+    }
+    st.loading=true; if(kind===tab) paintFoot();
+    let added=[];
+    try{
+      const sb=CLOUD.client;
+      if(kind==='users'){
+        const rows=await cloudRows(sb.rpc('iroha_search_profiles',{p_q:v,p_offset:st.offset,p_limit:SEARCH_PAGE}));
+        if(my!==gen) return;
+        st.offset+=rows.length;
+        st.done=rows.length<SEARCH_PAGE;
+        rows.forEach(r=>{ const u=cloudApplyProfileRow(r); if(u && !st.ids.includes(u.id)){ st.ids.push(u.id); added.push(u.id); } });
+      }else{
+        const rows=await cloudRows(sb.rpc('iroha_search_posts',{p_q:v,p_media:kind==='media',
+          p_before_ts:st.cursor?st.cursor.ts:null,p_before_id:st.cursor?st.cursor.id:null,p_limit:SEARCH_PAGE}));
+        if(my!==gen) return;
+        if(rows.length){ const last=rows[rows.length-1]; st.cursor={ts:last.created_at,id:last.id}; }
+        st.done=rows.length<SEARCH_PAGE;
+        /* like the profile screen: only rows I don't have yet, and never into Home */
+        const unknown=rows.filter(r=>!S.posts.some(p=>p.id===r.id));
+        if(unknown.length){
+          const got=await cloudAddPostRows(unknown);
+          got.forEach(p=>{ p.profileOnly=true; });
+        }
+        if(my!==gen) return;
+        rows.forEach(r=>{ if(S.posts.some(p=>p.id===r.id) && !st.ids.includes(r.id)){ st.ids.push(r.id); added.push(r.id); } });
+      }
+    }catch(e){
+      if(my!==gen) return;
+      st.failed=true;
+      cloudErr('search',e);
+    }finally{
+      if(my===gen) st.loading=false;
+    }
+    if(my!==gen) return;
+    if(first) paintAll(); else paintMore(kind,added);
+    raf(fillCheck);
+  }
+  /* load the next page when the bottom comes near, and keep loading while the
+     list is still shorter than the screen */
+  function fillCheck(){
+    if(!query || !s.isConnected) return;
+    const st=data[tab]; if(!st || st.loading || st.done || st.failed) return;
+    if(scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<600) loadMore(tab);
+  }
+  scroller.addEventListener('scroll',fillCheck,{passive:true});
+
+  list.onclick=e=>{
+    const row=e.target instanceof Element ? e.target.closest('[data-su]') : null;
+    if(row){ haptic(5); pushProfile(row.dataset.su); return; }
+    onPostClick(e);
+  };
+  list.addEventListener('pointerdown',e=>{
+    const row=e.target instanceof Element ? e.target.closest('[data-su]') : null;
+    if(row) rippleAt(row,e);
+  });
+
+  $$('.utab',tabs).forEach(b=>b.addEventListener('click',()=>{
+    if(tab===b.dataset.st) return;
+    haptic(6); tab=b.dataset.st;
+    $$('.utab',tabs).forEach(x=>x.classList.toggle('on',x===b));
+    moveU(tabs,ind);
+    scroller.scrollTop=0;
+    if(data[tab].started) paintAll();
+    else { list.innerHTML=''; loadMore(tab); }
+  }));
+
+  const run=()=>{
     const v=q.value.trim();
-    head.textContent = v ? `「${v}」の検索結果` : '最近の投稿';
-    const searchable=S.posts.filter(p=>!S.blocked.includes(p.u) && !!S.users[p.u]);
-    const arr = v ? searchable.filter(p=>p.t.includes(v)||S.users[p.u].name.includes(v)) : searchable.slice(0,6);
-    /* typing on through a dead end shouldn't replay the empty state */
-    const sig = arr.map(p=>p.id).join(',');
-    if(sig===lastSig) return;
-    lastSig=sig;
-    list.innerHTML = arr.length ? arr.map(p=>postCard(p)).join('')
-      : `<div class="empty"><h3>見つかりませんでした</h3><p>別のことばで探してみてください</p></div>`;
-    list.onclick=onPostClick;
-    revealAll(list);
+    if(v===query) return;
+    query=v; gen++; reset();
+    tabs.hidden=!v;
+    list.classList.toggle('is-results',!!v);   /* results use the profile list spacing; 最近の投稿 keeps the old one */
+    head.hidden=!!v;
+    if(v) raf(()=>moveU(tabs,ind,false));
+    scroller.scrollTop=0;
+    if(!v){ paintAll(); return; }
+    list.innerHTML='';
+    loadMore(tab);
   };
   let t=null;
-  q.addEventListener('input',()=>{ clearTimeout(t); t=setTimeout(paint,140); });
-  paint();
+  q.addEventListener('input',()=>{ clearTimeout(t); t=setTimeout(run,300); });
+  q.addEventListener('keydown',e=>{ if(e.key==='Enter'){ clearTimeout(t); run(); q.blur(); } });
+  paintAll();
   push(s);
   setTimeout(()=>q.focus(),420);
 }
