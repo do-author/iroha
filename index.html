@@ -3965,6 +3965,25 @@ html.kb-open #navwrap{visibility:hidden !important; pointer-events:none !importa
 html.kb-open .home-sky,
 html.kb-open .dm-sky-lite,
 html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !important}
+
+/* v14.31: the hidden sync check panel (tap the version label 5 times) */
+#auditPanel{position:fixed; left:8px; right:8px; top:calc(env(safe-area-inset-top,0px) + 8px); max-height:72vh; z-index:2147483000;
+  display:flex; flex-direction:column; background:rgba(18,18,22,.96); color:#f4f4f6; border-radius:14px;
+  box-shadow:0 10px 40px rgba(0,0,0,.35); font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+  -webkit-user-select:text; user-select:text}
+#auditPanel .ap-head{display:flex; align-items:center; gap:8px; padding:10px 12px 6px}
+#auditPanel .ap-head b{font-size:13px}
+#auditPanel .ap-ver{opacity:.6; flex:1}
+#auditPanel button{font:inherit; color:inherit; background:rgba(255,255,255,.14); border:0; border-radius:8px; padding:6px 10px}
+#auditPanel button:disabled{opacity:.5}
+#auditPanel .ap-btns{display:flex; flex-wrap:wrap; gap:6px; padding:0 12px 8px}
+#auditPanel .ap-body{overflow:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; padding:4px 12px 12px; border-top:1px solid rgba(255,255,255,.1)}
+#auditPanel .ap-sum{margin:6px 0 2px; font-weight:700}
+#auditPanel .ap-ok{color:#7fe0a0}
+#auditPanel .ap-ng{color:#ffb070}
+#auditPanel .ap-note{opacity:.7; margin:3px 0}
+#auditPanel .ap-row{padding:6px 0; border-bottom:1px solid rgba(255,255,255,.08); word-break:break-all}
+#auditPanel .ap-hist{opacity:.75; margin-top:10px}
 </style>
 </head>
 <body>
@@ -3989,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.30';
+const APP_VER='14.31';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -5243,6 +5262,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
       CLOUD.reloadAgain=false; CLOUD.reloadAgainApplyPosts=false;
       cloudReloadAll(false,nextApplyPosts);
     }
+    auditAfter('全体の読み込み');   /* v14.31: only when the sync check's auto switch is on */
   }
 }
 function cloudRefreshUI(refreshFeed=true){
@@ -5643,6 +5663,7 @@ async function cloudPollDiff(){
     if(needFull) await cloudReloadAll(false,false);
   }finally{
     CLOUD.polling=false;
+    auditAfter('30秒の確認');   /* v14.31: only when the sync check's auto switch is on */
   }
 }
 
@@ -5873,6 +5894,353 @@ function cloudStartRealtime(){
 
   CLOUD.channel=cloudRtSubscribe(ch,true);
   cloudSyncDmChannel();
+}
+
+/* =========================================================
+   SYNC AUDIT (v14.31)
+   A read-only check for a real device: what this device holds and shows is
+   compared with what the server has right now, and only the differences are
+   reported. Nothing on the device is changed and nothing is written.
+   - irohaAudit() in the console (Safari Web Inspector on a Mac), or
+   - the hidden panel: tap the version label (v14.xx) 5 times
+   It looks at what is open now:
+   - post cards on (or next to) the screen: still there, body, likes, my like,
+     reply count; and whether the card's numbers match the device data
+   - open post details / reply screens: the post itself, every reply (there or
+     not, body, likes, my like); and the reply rows' like numbers on screen
+   - open profiles and the me tab: name / handle / bio, the post count and the
+     follow / follower counts shown, against the server's totals
+   - DM: the chat list, and for the 20 newest chats the newest message and
+     the unread count (from my last_read_at)
+   - 通知: the ids of my newest 100
+   Items still on their way (sending, a like tap in flight, a reply being
+   deleted) are skipped. localStorage['iroha:debug:sync']='1' (the panel's
+   自動チェック button) also runs it 2 s after each full reload, light check
+   and pull-to-refresh; the last 20 results stay in memory for the panel.
+   ========================================================= */
+const AUDIT_KEY='iroha:debug:sync';
+const AUDIT={run:null,log:[],timer:0,
+  auto:(()=>{ try{ return localStorage.getItem(AUDIT_KEY)==='1'; }catch(_){ return false; } })()};
+const AUDIT_DM_MAX=20, AUDIT_POST_MAX=60;
+
+function auditOnScreen(node){
+  const r=node.getBoundingClientRect(), h=innerHeight||800;
+  return r.height>0 && r.bottom>-h*0.5 && r.top<h*1.5;
+}
+async function auditChunks(ids,make){
+  const out=[];
+  for(let i=0;i<ids.length;i+=80) out.push(...await cloudRows(make(ids.slice(i,i+80))));
+  return out;
+}
+async function auditCount(q){ const r=await q; if(r.error) throw r.error; return r.count??0; }
+const auditNum=v=>{ const n=parseInt(String(v??'').replace(/[^\d]/g,''),10); return Number.isFinite(n)?n:null; };
+const auditWho=uid=>S.users[uid]?.name||String(uid||'');
+function auditFmt(v){
+  if(v===true) return 'はい';
+  if(v===false) return 'いいえ';
+  if(v==null) return '';
+  const s=String(v).replace(/\s+/g,' ');
+  return s.length>40 ? s.slice(0,40)+'…' : s;
+}
+
+/* post cards on (or next to) the screen, in every visible list */
+async function auditPosts(add){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const cards=$$('.card[data-post]').filter(c=>cloudRtIsUuid(c.dataset.post) && auditOnScreen(c));
+  const ids=[...new Set(cards.map(c=>c.dataset.post))].slice(0,AUDIT_POST_MAX);
+  if(!ids.length) return 0;
+  const [rows,likes,reps]=await Promise.all([
+    auditChunks(ids,c=>sb.from('posts').select('id,body,archived,author_id').in('id',c)),
+    auditChunks(ids,c=>sb.from('post_likes').select('post_id,user_id').in('post_id',c)),
+    auditChunks(ids,c=>sb.from('replies').select('id,post_id').in('post_id',c))
+  ]);
+  const byId=new Map(rows.map(r=>[r.id,r]));
+  for(const id of ids){
+    const p=S.posts.find(x=>x.id===id);
+    if(!p){ add(id,'画面にあるのに、手元のデータに無い','画面にあり',''); continue; }
+    if(p.pending || p.failed) continue;
+    const r=byId.get(id);
+    if(!r || (r.archived && localKey(r.author_id)!=='me')){
+      add(id,'サーバーに無い（削除・非公開）のに表示している','表示中',r?'アーカイブ':'無し'); continue;
+    }
+    if((p.t||'')!==(r.body||'')) add(id,'本文',p.t,r.body);
+    if(!!p.arch!==!!r.archived) add(id,'アーカイブ',!!p.arch,!!r.archived);
+    if(Date.now()>=(CLOUD.likeBusy.get(id)||0)){
+      const lk=likes.filter(x=>x.post_id===id);
+      if((p.likes||0)!==lk.length) add(id,'いいね数',p.likes||0,lk.length);
+      if(!!p.liked!==lk.some(x=>x.user_id===me)) add(id,'自分のいいね',!!p.liked,lk.some(x=>x.user_id===me));
+    }
+    const srv=reps.filter(x=>x.post_id===id && !REPLY_DELETING.has(x.id)).length;
+    const sending=(p.rep||[]).filter(x=>!x.cloud || x.pending).length;
+    if((p.replies||0)!==srv+sending) add(id,'返信数',p.replies||0,sending?`${srv}（＋送信中 ${sending}）`:srv);
+  }
+  /* the card itself against the device data (a card left unpainted after a change) */
+  for(const card of cards){
+    const p=S.posts.find(x=>x.id===card.dataset.post);
+    if(!p || p.pending || p.failed || !ids.includes(p.id)) continue;
+    const ln=auditNum(card.querySelector('[data-like] .num')?.textContent);
+    const rn=auditNum(card.querySelector('[data-reply] .num')?.textContent);
+    if(ln!==null && ln!==(p.likes||0)) add(p.id,'カードのいいね数（端末＝画面、サーバー欄＝手元のデータ）',ln,p.likes||0);
+    if(rn!==null && rn!==(p.replies||0)) add(p.id,'カードの返信数（端末＝画面、サーバー欄＝手元のデータ）',rn,p.replies||0);
+  }
+  return ids.length;
+}
+
+/* open post details and reply screens: the post and all of its replies */
+async function auditOpenPosts(add){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const screens=$$('.screen[data-post]').filter(s=>s.isConnected && cloudRtIsUuid(s.dataset.post));
+  const pids=[...new Set(screens.map(s=>s.dataset.post))];
+  let n=0;
+  for(const pid of pids){
+    const [post,rows]=await Promise.all([
+      cloudRows(sb.from('posts').select('id,body,archived,author_id').eq('id',pid)),
+      cloudRows(sb.from('replies').select('id,body,author_id').eq('post_id',pid).limit(1000))
+    ]);
+    const rids=rows.map(r=>r.id);
+    const likes=rids.length ? await auditChunks(rids,c=>sb.from('reply_likes').select('reply_id,user_id').in('reply_id',c)) : [];
+    const p=S.posts.find(x=>x.id===pid);
+    if(!p){ add(pid,'開いている投稿が、手元のデータに無い','無し',post[0]?'あり':'無し'); continue; }
+    const pr=post[0];
+    if(!pr || (pr.archived && localKey(pr.author_id)!=='me')) add(pid,'サーバーに無い（削除・非公開）投稿を開いている','表示中',pr?'アーカイブ':'無し');
+    else if((p.t||'')!==(pr.body||'')) add(pid,'投稿の本文',p.t,pr.body);
+    const local=new Map((p.rep||[]).filter(r=>r.cloud && r.id && !r.pending && !REPLY_DELETING.has(r.id)).map(r=>[String(r.id),r]));
+    const srv=new Map(rows.filter(r=>!REPLY_DELETING.has(r.id)).map(r=>[String(r.id),r]));
+    for(const [id,r] of srv){
+      const l=local.get(id);
+      if(!l){ add(id,'サーバーにある返信が、手元に無い','無し',r.body); continue; }
+      if((l.t||'')!==(r.body||'')) add(id,'返信の本文',l.t,r.body);
+      const lk=likes.filter(x=>String(x.reply_id)===id);
+      if((l.likes||0)!==lk.length) add(id,'返信のいいね数',l.likes||0,lk.length);
+      if(!!l.liked!==lk.some(x=>x.user_id===me)) add(id,'返信への自分のいいね',!!l.liked,lk.some(x=>x.user_id===me));
+    }
+    for(const [id,l] of local) if(!srv.has(id)) add(id,'サーバーに無い返信が、手元に残っている',l.t,'無し');
+    n+=srv.size;
+  }
+  /* reply rows on screen against the device data */
+  for(const sc of screens){
+    const p=S.posts.find(x=>x.id===sc.dataset.post); if(!p) continue;
+    sc.querySelectorAll('[data-replike]').forEach(b=>{
+      const r=(p.rep||[]).find(x=>replyKey(x)===b.dataset.replike);
+      if(!r || r.pending || !r.cloud) return;
+      const v=auditNum(b.querySelector('.num')?.textContent);
+      if(v!==null && v!==(r.likes||0)) add(replyKey(r),'返信のいいね数（端末＝画面、サーバー欄＝手元のデータ）',v,r.likes||0);
+    });
+  }
+  return n;
+}
+
+/* open profiles and the me tab: what the screen shows against the server's totals */
+async function auditProfiles(add,note){
+  const sb=CLOUD.client;
+  const targets=[];
+  if(S.tab==='me' && $('#meBody')) targets.push({uid:'me',root:$('#meBody'),postsEl:$('#meCountPosts')});
+  $$('.screen.xprof-screen').forEach(s=>{
+    if(s.isConnected && s.dataset.owner) targets.push({uid:s.dataset.owner,root:s,postsEl:s.querySelector('#pfTabs [data-ut="posts"] small')});
+  });
+  let n=0;
+  for(const {uid,root,postsEl} of targets){
+    const cid=cloudKey(uid);
+    if(!cid || !cloudUserKeyIsReal(uid) || S.blocked.includes(uid)) continue;
+    const isMe=uid==='me';
+    let pq=sb.from('posts').select('id',{count:'exact',head:true}).eq('author_id',cid);
+    if(!isMe) pq=pq.eq('archived',false);
+    const [prof,posts,following,followers]=await Promise.all([
+      cloudRows(sb.from('profiles').select('id,name,handle,bio').eq('id',cid)),
+      auditCount(pq),
+      auditCount(sb.from('follows').select('follower_id',{count:'exact',head:true}).eq('follower_id',cid)),
+      auditCount(sb.from('follows').select('followee_id',{count:'exact',head:true}).eq('followee_id',cid))
+    ]);
+    const who=auditWho(uid), u=S.users[uid];
+    n++;
+    const pr=prof[0];
+    if(!pr){ add(who,'サーバーに無い人を表示している','表示中','無し'); continue; }
+    if(u){
+      if((u.name||'')!==(pr.name||'')) add(who,'名前',u.name,pr.name);
+      if((u.handle||'')!==(pr.handle||'')) add(who,'ユーザーID',u.handle,pr.handle);
+      if((u.bio||'')!==(pr.bio||'')) add(who,'自己紹介',u.bio,pr.bio);
+    }
+    const shown=auditNum(postsEl?.textContent);
+    if(shown!==null && shown!==posts) add(who,'投稿数（画面）',shown,posts);
+    const fo=auditNum(root.querySelector('.follow-counts [data-fl="following"] b')?.textContent);
+    const fe=auditNum(root.querySelector('.follow-counts [data-fl="followers"] b')?.textContent);
+    let followDiff=false;
+    if(fo!==null && fo!==following){ add(who,'フォロー数（画面）',fo,following); followDiff=true; }
+    if(fe!==null && fe!==followers){ add(who,'フォロワー数（画面）',fe,followers); followDiff=true; }
+    if(followDiff) note('フォロー数は、ブロック中の人や退会した人の数え方で違うことがあります');
+  }
+  return n;
+}
+
+/* DM: the chat list, and the newest message / unread count of the newest chats */
+async function auditChats(add){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const [chats,states]=await Promise.all([
+    cloudRows(sb.from('direct_chats').select('id,user_a,user_b').or(`user_a.eq.${me},user_b.eq.${me}`)),
+    cloudRows(sb.from('direct_chat_state').select('chat_id,last_read_at').eq('user_id',me))
+  ]);
+  const local=S.chats.filter(c=>c.cloud);
+  const srvIds=new Set(chats.map(c=>String(c.id)));
+  local.filter(c=>!srvIds.has(String(c.id))).forEach(c=>add(auditWho(c.u),'サーバーに無い会話が、一覧にある','あり','無し'));
+  chats.forEach(c=>{
+    if(local.some(x=>String(x.id)===String(c.id))) return;
+    const peer=localKey(c.user_a===me?c.user_b:c.user_a);
+    if(S.blocked.includes(peer)) return;
+    add(auditWho(peer),'サーバーにある会話が、一覧に無い','無し','あり');
+  });
+  const st=new Map(states.map(s=>[String(s.chat_id),s]));
+  const check=local.filter(c=>srvIds.has(String(c.id))).sort((a,b)=>(b.ts||0)-(a.ts||0)).slice(0,AUDIT_DM_MAX);
+  await cloudMapLimit(check,4,async c=>{
+    const seen=st.get(String(c.id))?.last_read_at;
+    let uq=sb.from('messages').select('id',{count:'exact',head:true}).eq('chat_id',c.id).neq('sender_id',me).is('system_text',null);
+    if(seen) uq=uq.gt('created_at',seen);
+    const [last,unread]=await Promise.all([
+      cloudRows(sb.from('messages').select('id,body,system_text,created_at').eq('chat_id',c.id).order('created_at',{ascending:false}).limit(1)),
+      auditCount(uq)
+    ]);
+    const held=(c.msgs||[]).filter(m=>m.id && !m.pending && !m.failed).sort((a,b)=>(a.ts||0)-(b.ts||0));
+    const mine=held[held.length-1], srv=last[0];
+    if(String(mine?.id||'')!==String(srv?.id||'')) add(auditWho(c.u),'最新のメッセージ',mine?(mine.t||'（添付）'):'無し',srv?(srv.system_text||srv.body||'（添付）'):'無し');
+    if((c.unread||0)!==unread) add(auditWho(c.u),'未読数',c.unread||0,unread);
+  });
+  return check.length;
+}
+
+/* 通知: the ids of my newest 100 */
+async function auditNotes(add){
+  const rows=await cloudRows(CLOUD.client.from('notifications').select('id,kind,created_at')
+    .eq('recipient_id',CLOUD.userId).order('created_at',{ascending:false}).limit(100));
+  const srv=new Set(rows.map(n=>String(n.id))), loc=new Set((CLOUD.noteRowIds||[]).map(String));
+  rows.forEach(n=>{ if(!loc.has(String(n.id))) add(String(n.id),'サーバーにある通知が、手元に無い','無し',n.kind); });
+  loc.forEach(id=>{ if(!srv.has(id)) add(id,'サーバーに無い通知が、手元に残っている','あり','無し'); });
+  return rows.length;
+}
+
+async function irohaAudit(opts={}){
+  if(AUDIT.run) return AUDIT.run;
+  AUDIT.run=(async()=>{
+    const t0=performance.now(), at=Date.now(), trigger=opts.trigger||'手動';
+    const checked={}, notes=new Set(), diffs=[];
+    if(!CLOUD.enabled || !CLOUD.client){
+      const res={at,trigger,ms:0,checked,diffs,notes:['体験モードなので、サーバーとは比べられません']};
+      auditKeep(res); return res;
+    }
+    const busyBefore=!!(CLOUD.reloading || CLOUD.polling);
+    const areas=[['投稿',auditPosts],['投稿詳細',auditOpenPosts],['プロフィール',auditProfiles],['DM',auditChats],['通知',auditNotes]];
+    const parts=await Promise.all(areas.map(async([area,fn])=>{
+      const out=[];
+      const add=(id,what,here,server)=>out.push({area,id:String(id??''),what,here:auditFmt(here),server:auditFmt(server)});
+      try{ checked[area]=await fn(add,msg=>notes.add(msg)); }
+      catch(e){ checked[area]='×'; out.push({area,id:'',what:'確かめられませんでした',here:'',server:auditFmt(e?.message||e)}); }
+      return out;
+    }));
+    parts.forEach(p=>diffs.push(...p));
+    if(busyBefore || CLOUD.reloading || CLOUD.polling) notes.add('確かめている間に更新が走りました。ずれが出たら、もう一度確かめてください');
+    if(diffs.length) notes.add('届く途中のものは、もう一度確かめると消えることがあります');
+    const res={at,trigger,ms:Math.round(performance.now()-t0),checked,diffs,notes:[...notes]};
+    auditKeep(res);
+    return res;
+  })().finally(()=>{ AUDIT.run=null; });
+  return AUDIT.run;
+}
+window.irohaAudit=irohaAudit;
+
+function auditKeep(res){
+  AUDIT.log.unshift(res);
+  if(AUDIT.log.length>20) AUDIT.log.length=20;
+  const head=`[iroha audit] ${new Date(res.at).toLocaleTimeString()} ${res.trigger}: ずれ ${res.diffs.length}件 (${res.ms}ms)`;
+  if(!res.diffs.length) console.log(head,res.checked,...res.notes);
+  else{
+    console.groupCollapsed(head);
+    console.table(res.diffs.map(d=>({場所:d.area,対象:d.id,項目:d.what,端末:d.here,サーバー:d.server})));
+    console.log('確かめた数',res.checked);
+    res.notes.forEach(x=>console.log(x));
+    console.groupEnd();
+  }
+  auditPaint();
+}
+/* auto check: 2 s after a full reload / light check / pull-to-refresh, when switched on */
+function auditAfter(trigger){
+  if(!AUDIT.auto || !CLOUD.enabled) return;
+  clearTimeout(AUDIT.timer);
+  AUDIT.timer=setTimeout(()=>{
+    if(!document.hidden) irohaAudit({trigger}).catch(e=>console.warn('[iroha audit]',e));
+  },2000);
+}
+
+/* the hidden panel */
+function auditPanelToggle(){
+  const old=$('#auditPanel'); if(old){ old.remove(); return; }
+  const p=document.createElement('div');
+  p.id='auditPanel';
+  p.setAttribute('role','dialog');
+  p.setAttribute('aria-label','同期チェック');
+  p.innerHTML=`<div class="ap-head"><b>同期チェック</b><span class="ap-ver">v${esc(APP_VER)}</span>
+      <button type="button" data-ap="close">閉じる</button></div>
+    <div class="ap-btns">
+      <button type="button" data-ap="run">今すぐ確かめる</button>
+      <button type="button" data-ap="auto"></button>
+      <button type="button" data-ap="rt"></button>
+      <button type="button" data-ap="copy">結果をコピー</button>
+    </div>
+    <div class="ap-body"></div>`;
+  document.body.appendChild(p);
+  p.addEventListener('click',async e=>{
+    const b=e.target instanceof Element ? e.target.closest('[data-ap]') : null; if(!b) return;
+    const what=b.dataset.ap;
+    if(what==='close'){ p.remove(); return; }
+    if(what==='run'){
+      b.disabled=true; b.textContent='確かめています…';
+      try{ await irohaAudit({trigger:'手動'}); }
+      catch(err){ console.warn('[iroha audit]',err); }
+      if(b.isConnected){ b.disabled=false; b.textContent='今すぐ確かめる'; }
+      return;
+    }
+    if(what==='auto'){
+      AUDIT.auto=!AUDIT.auto;
+      try{ AUDIT.auto ? localStorage.setItem(AUDIT_KEY,'1') : localStorage.removeItem(AUDIT_KEY); }catch(_){}
+      auditPaint(); return;
+    }
+    if(what==='rt'){
+      let on=false; try{ on=localStorage.getItem('iroha:debug:rt')==='1'; }catch(_){}
+      try{ on ? localStorage.removeItem('iroha:debug:rt') : localStorage.setItem('iroha:debug:rt','1'); }catch(_){}
+      auditPaint(); toast('リアルタイムの記録は、次にアプリを開いたときから切り替わります'); return;
+    }
+    if(what==='copy'){
+      const text=JSON.stringify({ver:APP_VER,log:AUDIT.log.slice(0,5)},null,1);
+      try{ await navigator.clipboard.writeText(text); toast('コピーしました'); }
+      catch(_){ toast('コピーできませんでした'); }
+    }
+  });
+  auditPaint();
+}
+function auditPaint(){
+  const p=$('#auditPanel'); if(!p) return;
+  let rt=false; try{ rt=localStorage.getItem('iroha:debug:rt')==='1'; }catch(_){}
+  const a=p.querySelector('[data-ap="auto"]'); if(a) a.textContent=`自動チェック: ${AUDIT.auto?'オン':'オフ'}`;
+  const r=p.querySelector('[data-ap="rt"]'); if(r) r.textContent=`リアルタイムの記録: ${rt?'オン':'オフ'}${rt!==RT_DEBUG?'（次から）':''}`;
+  const body=p.querySelector('.ap-body'); if(!body) return;
+  const last=AUDIT.log[0];
+  const sum=res=>`${new Date(res.at).toLocaleTimeString()} ${esc(res.trigger)}：<span class="${res.diffs.length?'ap-ng':'ap-ok'}">ずれ ${res.diffs.length}件</span>（${res.ms}ms）`;
+  if(!last){ body.innerHTML=`<p class="ap-note">「今すぐ確かめる」で、いま開いている画面のデータをサーバーと比べます。</p>`; return; }
+  const checked=Object.entries(last.checked).map(([k,v])=>`${esc(k)} ${esc(String(v))}`).join('・');
+  body.innerHTML=`<p class="ap-sum">${sum(last)}</p>
+    <p class="ap-note">確かめた数：${checked||'なし'}</p>
+    ${last.notes.map(x=>`<p class="ap-note">${esc(x)}</p>`).join('')}
+    ${last.diffs.map(d=>`<div class="ap-row"><b>${esc(d.area)}</b>　${esc(d.what)}<br>
+      対象：${esc(d.id)}<br>端末：${esc(d.here)}　／　サーバー：${esc(d.server)}</div>`).join('')}
+    ${AUDIT.log.length>1?`<div class="ap-hist">これまで<br>${AUDIT.log.slice(1).map(x=>sum(x)).join('<br>')}</div>`:''}`;
+}
+/* 5 taps on the version label within 2 s open / close the panel.
+   pointerup, not click: iOS does not send click for a plain span. */
+{
+  let taps=0, first=0;
+  document.addEventListener('pointerup',e=>{
+    if(!(e.target instanceof Element) || !e.target.closest('.brand-ver')) return;
+    const now=Date.now();
+    if(now-first>2000){ taps=0; first=now; }
+    if(++taps>=5){ taps=0; first=0; haptic(8); auditPanelToggle(); }
+  });
 }
 
 /* =========================================================
@@ -13879,6 +14247,7 @@ function attachPTR(scroller, root, onRefresh){
     const timedOut=new Promise(res=>{ timer=setTimeout(()=>res('timeout'),PTR_TIMEOUT_MS); });
     Promise.race([Promise.resolve().then(onRefresh).then(()=>'done',()=>'done'), timedOut]).then(result=>{
       clearTimeout(timer);
+      auditAfter('引っぱって更新');   /* v14.31: only when the sync check's auto switch is on */
       if(result==='timeout') toast('更新できませんでした');
       const wait=Math.max(0, 300-(Date.now()-started));   /* never flash by */
       setTimeout(()=>{ busy=false; settle(); }, wait);
@@ -14765,7 +15134,7 @@ document.addEventListener('keydown',e=>{
 /* prevent iOS rubber-band on the shell */
 document.addEventListener('touchmove',e=>{
   const t=e.target;
-  if(t.closest('.scroll,.thread,.chiprow,textarea')) return;
+  if(t.closest('.scroll,.thread,.chiprow,textarea,#auditPanel')) return;   /* v14.31: the sync check panel scrolls */
 
   /* A viewer that is on its way out is inert, but the finger may well have
      landed on it. Judging by that element would refuse the gesture outright
