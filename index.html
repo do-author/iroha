@@ -3989,7 +3989,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.29';
+const APP_VER='14.30';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4040,6 +4040,7 @@ const CLOUD={
      the two never disagree: deleted reply ids, and withdrawn likes as "postId:userKey".
      replyText: bodies of replies the 通知 tab shows but S.posts does not hold. */
   goneReplies:new Set(), goneLikes:new Set(), replyText:new Map(),
+  dmPeer:new Map(),
   notesRefreshing:0,
   dmWarmCacheTimer:null
 };
@@ -4514,7 +4515,7 @@ function dmWarmUserForCache(u){
     id:u.id,cloudId:u.cloudId||u.id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
     av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
     isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
-    fav:!!u.fav,favMe:!!u.favMe
+    fav:!!u.fav
   };
 }
 function cloudSaveDmWarmCache(){
@@ -4562,7 +4563,7 @@ function cloudRestoreDmWarmCache(){
         id,cloudId:u.cloudId||id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
         av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
         isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
-        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:!!u.favMe,_dmWarm:true
+        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:false,_dmWarm:true
       };
     }
     const pendingByChat=new Map(
@@ -4674,7 +4675,7 @@ function cloudRestoreHomeWarmCache(){
         id,cloudId:u.cloudId||id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
         av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
         isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
-        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:!!u.favMe,
+        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:false,
         following:!!u.following,followsMe:!!u.followsMe
       };
     }
@@ -4968,7 +4969,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
   try{
     const sb=CLOUD.client, me=CLOUD.userId;
     const previousCloudPeers=new Set(S.chats.filter(c=>c.cloud).map(c=>c.u));
-    let posts,favOut,favIn,blocks=[],mutes=[],chats=[],states=[],notes=[],followsOut=[],followsIn=[];
+    let posts,favOut,blocks=[],mutes=[],chats=[],states=[],notes=[],followsOut=[],followsIn=[];
     /* With a device snapshot already on screen there is nothing to paint early. */
     const prioritizeHome=!!(earlyPaint&&!initial&&S.tab==='home'&&!CLOUD.homeWarmShown);
     /* v14.9: neither profiles nor follows are fetched whole any more. Follows: only
@@ -4979,19 +4980,17 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     ];
     if(prioritizeHome){
       /* Do not let DM metadata/notifications compete with the first visible home screen. */
-      [posts,favOut,favIn,blocks,mutes,followsOut,followsIn]=await Promise.all([
+      [posts,favOut,blocks,mutes,followsOut,followsIn]=await Promise.all([
         cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
         cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-        cloudFavoredPeers(sb,me),
         cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
         cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
         ...followQueries()
       ]);
     }else{
-      [posts,favOut,favIn,blocks,mutes,chats,states,notes,followsOut,followsIn]=await Promise.all([
+      [posts,favOut,blocks,mutes,chats,states,notes,followsOut,followsIn]=await Promise.all([
         cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
         cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-        cloudFavoredPeers(sb,me),
         cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
         cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
         cloudRows(sb.from('direct_chats').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('updated_at',{ascending:false})),
@@ -5001,7 +5000,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
       ]);
     }
     const follows=[...followsOut,...followsIn];
-    CLOUD.relSig=cloudRelSig(favOut,favIn,blocks,mutes,follows);
+    CLOUD.relSig=cloudRelSig(favOut,blocks,mutes,follows);
 
     const serverBlocked=[...new Set(blocks.map(x=>localKey(x.blocked_id)).filter(x=>x&&x!=='me'))];
     const blockListChanged=serverBlocked.slice().sort().join(',')!==S.blocked.slice().sort().join(',');
@@ -5033,9 +5032,9 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
         delete S.users[key]; CLOUD.remoteUserIds.delete(key);
       }
     };
-    const outSet=new Set(favOut.map(x=>x.target_id)), inSet=new Set(favIn.map(x=>x.owner_id));
+    const outSet=new Set(favOut.map(x=>x.target_id));
     const applyRelations=()=>{
-      Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=outSet.has(id); u.favMe=inSet.has(id); });
+      Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=outSet.has(id); u.favMe=false; });   /* v14.30: who favourited me is never sent; see cloudCheckDmPeer */
       applyFollowRows(follows);
     };
     const peerOf=c=>c.user_a===me?c.user_b:c.user_a;
@@ -5043,7 +5042,7 @@ async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
     await loadProfiles([
       me,
       ...posts.map(p=>p.author_id),
-      ...favOut.map(x=>x.target_id), ...favIn.map(x=>x.owner_id),
+      ...favOut.map(x=>x.target_id),
       ...blocks.map(x=>x.blocked_id), ...mutes.map(x=>x.muted_id),
       ...follows.flatMap(r=>[r.follower_id,r.followee_id]),
       ...chats.map(peerOf), ...notes.map(n=>n.actor_id)
@@ -5439,10 +5438,10 @@ async function cloudRefreshNotes(){
    ========================================================= */
 const POLL_MS=30000, POLL_MS_LIVE=60000, LONG_AWAY_MS=5*60*1000;
 const POLL_POST_MAX=24, POLL_REFETCH_MAX=3;
-function cloudRelSig(favOut,favIn,blocks,mutes,follows){
+function cloudRelSig(favOut,blocks,mutes,follows){
   const ids=(rows,k)=>rows.map(r=>String(r[k])).sort().join(',');
   return [
-    ids(favOut,'target_id'), ids(favIn,'owner_id'), ids(blocks,'blocked_id'), ids(mutes,'muted_id'),
+    ids(favOut,'target_id'), ids(blocks,'blocked_id'), ids(mutes,'muted_id'),
     [...new Set(follows.map(r=>r.follower_id+'>'+r.followee_id))].sort().join(',')
   ].join('|');
 }
@@ -5549,7 +5548,7 @@ async function cloudPollDiff(){
       .reduce((a,p)=>Math.max(a,p.ts||0),0);
     const postIds=cloudVisiblePostIds();
 
-    const [noteRows,chatRows,stateRows,msgRows,newPosts,favOut,favIn,blocks,mutes,followsOut,followsIn,
+    const [noteRows,chatRows,stateRows,msgRows,newPosts,favOut,blocks,mutes,followsOut,followsIn,
       postRows,likeRows,replyRows]=await Promise.all([
       cloudRows(sb.from('notifications').select('id').eq('recipient_id',me)
         .order('created_at',{ascending:false}).limit(100)),
@@ -5561,7 +5560,6 @@ async function cloudPollDiff(){
       homeTop ? cloudRows(sb.from('posts').select('id,author_id,archived').gt('created_at',new Date(homeTop+1).toISOString())
         .order('created_at',{ascending:false}).limit(50)) : none,
       cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-      cloudFavoredPeers(sb,me),
       cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
       cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
       cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('follower_id',me)),
@@ -5575,7 +5573,7 @@ async function cloudPollDiff(){
 
     /* changes this check cannot apply in place → one full reload (below) */
     let needFull=false;
-    if(cloudRelSig(favOut,favIn,blocks,mutes,[...followsOut,...followsIn])!==CLOUD.relSig){ needFull=true; cloudRtLog('check','relations changed'); }
+    if(cloudRelSig(favOut,blocks,mutes,[...followsOut,...followsIn])!==CLOUD.relSig){ needFull=true; cloudRtLog('check','relations changed'); }
     if(cloudChatIdsSig(chatRows)!==CLOUD.chatIdsSig){ needFull=true; cloudRtLog('check','chats changed'); }
     if(msgRows.some(m=>!knownMsg.has(String(m.id)))){ needFull=true; cloudRtLog('check','new messages'); }
 
@@ -6255,7 +6253,10 @@ async function cloudGetOrCreateChat(uid){
   if(!CLOUD.enabled||!cloudUserKeyIsReal(uid)) return null;
   const other=cloudKey(uid), [a,b]=[CLOUD.userId,other].sort();
   let q=await CLOUD.client.from('direct_chats').select('*').eq('user_a',a).eq('user_b',b).maybeSingle(); if(q.error) throw q.error;
-  if(!q.data){ q=await CLOUD.client.from('direct_chats').insert({user_a:a,user_b:b}).select().single(); if(q.error&&q.error.code==='23505') q=await CLOUD.client.from('direct_chats').select('*').eq('user_a',a).eq('user_b',b).single(); if(q.error) throw q.error; }
+  if(!q.data){ q=await CLOUD.client.from('direct_chats').insert({user_a:a,user_b:b}).select().single(); if(q.error&&q.error.code==='23505') q=await CLOUD.client.from('direct_chats').select('*').eq('user_a',a).eq('user_b',b).single();
+    /* v14.30: the insert policy (iroha_can_start_chat) refuses a favourites-only DM with 42501 */
+    if(q.error&&q.error.code==='42501') throw new Error('dm_favorite_only');
+    if(q.error) throw q.error; }
   let c=S.chats.find(x=>x.id===q.data.id); if(!c){ c={id:q.data.id,u:uid,unread:0,ts:Date.now(),msgs:[],cloud:true}; S.chats.push(c); }
   await CLOUD.client.from('direct_chat_state').upsert({chat_id:c.id,user_id:CLOUD.userId},{onConflict:'chat_id,user_id'});
   return c;
@@ -6717,7 +6718,11 @@ function notifyFavOnly(){
    favorite-only blocks only a NEW conversation; an existing DM can still open. */
 function canStartNewDm(uid,notify=true){
   if(chatWith(uid)) return true;
-  if(dmPolicyOf(uid)==='fav' && !favoredBy(uid)){
+  if(dmPolicyOf(uid)!=='fav') return true;
+  /* v14.30: a real account's answer comes from the server, asked fresh each time
+     「話す」 opens (openRequest), so a new favourite counts at once */
+  if(CLOUD.enabled && cloudUserKeyIsReal(uid)) return true;
+  if(!favoredBy(uid)){
     if(notify) notifyFavOnly();
     return false;
   }
@@ -7956,20 +7961,23 @@ async function cloudSetFollow(uid,on){
             :CLOUD.client.from('follows').delete().eq('follower_id',CLOUD.userId).eq('followee_id',id);
   const r=await q; if(r.error) throw r.error;
 }
-/* Who favourited me is private. Instead of reading every favourite pointing at me,
-   ask the server only about the people where a feature needs the answer
-   (an existing DM peer for the photo/video gate, or someone whose DMs are
-   favourites-only). Falls back to the old read until the SQL is installed. */
-async function cloudFavoredPeers(sb,me){
-  if(CLOUD.favRpc!==false){
-    const r=await sb.rpc('iroha_favored_peers');
-    if(!r.error){
-      CLOUD.favRpc=true;
-      return (r.data||[]).map(x=>({owner_id: typeof x==='string' ? x : (x.iroha_favored_peers||x.owner_id||x.id)})).filter(x=>x.owner_id);
-    }
-    CLOUD.favRpc=false;
-  }
-  return cloudRows(sb.from('favorites').select('owner_id').eq('target_id',me));
+/* v14.30: who favourited me is private and is never sent as a list. Where a
+   feature needs it, the server answers for one person only (iroha_dm_peer_status):
+   - can_start: may I start a DM with them (matters only when their DMs are
+     favourites-only; true when a chat already exists)
+   - media_ok : may I send photos / videos in our existing chat
+   The server enforces both anyway (direct_chats insert policy, dm_media_not_allowed).
+   Answers live only in memory (CLOUD.dmPeer, by person) and are never saved.
+   null = could not ask (SQL not installed / offline): the server still decides. */
+async function cloudCheckDmPeer(uid){
+  if(!CLOUD.enabled || !cloudUserKeyIsReal(uid)) return null;
+  const r=await CLOUD.client.rpc('iroha_dm_peer_status',{p_peer:cloudKey(uid)});
+  if(r.error){ console.warn('[iroha cloud] dm peer status',r.error.message||r.error); return null; }
+  const row=Array.isArray(r.data)?r.data[0]:r.data;
+  if(!row) return null;
+  const st={canStart:row.can_start===true, mediaOk:row.media_ok===true};
+  CLOUD.dmPeer.set(String(uid),st);
+  return st;
 }
 async function cloudRowsOptional(promise){ try{ return await cloudRows(promise); }catch(e){ console.warn('[iroha cloud] optional table',e?.message||e); return []; } }
 /* rows: the follows that involve me (that is all the reload fetches since v14.9).
@@ -8599,6 +8607,12 @@ function pushThread(cid){
 
   $('#dmMedia',s).onclick=()=>{
     haptic(7);
+    /* v14.30: asked when the thread opened; the photo picker must open inside the tap */
+    if(dmPeerUnknown(c.u)){
+      void cloudCheckDmPeer(c.u);
+      toast('確認しています。少し待ってからもう一度お試しください');
+      return;
+    }
     if(!favoredBy(c.u)){
       toast('お気に入りされてないので送信できません');
       return;
@@ -8654,6 +8668,11 @@ function pushThread(cid){
         if(th.isConnected) syncThread(th,liveC);
         if(String(e?.message||e).includes('dm_waiting_for_reply')) notifyDmWait();
         else if(String(e?.message||e).includes('dm_favorite_only')) notifyFavOnly();
+        else if(String(e?.message||e).includes('dm_media_not_allowed')){
+          /* v14.30: the server refused photos / videos (no longer favourited) */
+          const st=CLOUD.dmPeer.get(String(c.u)); if(st) st.mediaOk=false;
+          toast('お気に入りされてないので送信できません');
+        }
         else{ cloudErr('message',e); toast('メッセージを送信できませんでした'); }
       }
     })();
@@ -8681,6 +8700,8 @@ function pushThread(cid){
   th.scrollTop=th.scrollHeight;
   /* v14.29: always start on the newest message, also while bar heights and media settle */
   pinThreadToBottom(th);
+  /* v14.30: may I send photos / videos here — asked for this one person, every open */
+  if(CLOUD.enabled && cloudUserKeyIsReal(c.u)) void cloudCheckDmPeer(c.u);
 
   /* v5.0: only media close to the viewport is signed/downloaded. */
   wireDmThreadLazyMedia(th,c);
@@ -13174,8 +13195,14 @@ function openRecorder(done){
 
 /* image and video in a DM only require that the other user has favourited me */
 function favoredBy(uid){
+  /* v14.30: a real account → the server's answer for our chat (cloudCheckDmPeer) */
+  if(CLOUD.enabled && cloudUserKeyIsReal(uid)) return CLOUD.dmPeer.get(String(uid))?.mediaOk===true;
   const u=S.users[uid];
   return !!(u && u.favMe);
+}
+/* v14.30: the server has not answered yet for this real account */
+function dmPeerUnknown(uid){
+  return CLOUD.enabled && cloudUserKeyIsReal(uid) && !CLOUD.dmPeer.has(String(uid));
 }
 
 /* =========================================================
@@ -13190,7 +13217,8 @@ function showScrim(on, onTap){
 /* ---------- request-to-talk sheet (drag dismissible) ---------- */
 const REQUEST_IN_FLIGHT=new Set();
 
-function openRequest(postId, uidOverride){
+const DM_START_CHECKING=new Set();
+function openRequest(postId, uidOverride, startChecked=false){
   if($('#reqSheet')) return;
   const p = postId ? S.posts.find(x=>x.id===postId) : null;
   const uid = uidOverride || (p && p.u); if(!uid) return;
@@ -13205,6 +13233,18 @@ function openRequest(postId, uidOverride){
 
   const existing=chatWith(uid);
   if(!existing && !canStartNewDm(uid,true)) return;
+  /* v14.30: favourites-only real account: the server says (for this one person)
+     whether I may start, before anything is written */
+  if(!existing && !startChecked && dmPolicyOf(uid)==='fav' && CLOUD.enabled && cloudUserKeyIsReal(uid)){
+    if(DM_START_CHECKING.has(uid)) return;
+    DM_START_CHECKING.add(uid);
+    void cloudCheckDmPeer(uid).then(st=>{
+      DM_START_CHECKING.delete(uid);
+      if(st && !st.canStart){ notifyFavOnly(); return; }
+      openRequest(postId, uidOverride, true);
+    });
+    return;
+  }
   if(existing && dmPolicyOf(uid)==='replied' && !canSendDmNow(existing)){
     notifyDmWait(); return;
   }
