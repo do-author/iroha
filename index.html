@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.36';
+const APP_VER='14.37';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4860,13 +4860,37 @@ function cloudApplyProfileRow(u){
 
 /* 投稿詳細の返信欄だけを手動更新する。
    Home全体を差し替えず、開いている投稿オブジェクトをそのまま更新する。 */
+/* v14.37: the post as the server has it now — its body (edited), archived and
+   audience — written into this device's copy and every card / detail showing it */
+function cloudApplyPostRow(p,row){
+  const t=row.body||'';
+  if(p.t!==t){
+    p.t=t;
+    const id=CSS.escape(String(p.id));
+    document.querySelectorAll(`.card[data-post="${id}"] .p-body, .screen[data-post="${id}"] .pd-body`).forEach(n=>{ n.textContent=t; });
+  }
+  p.arch=!!row.archived;
+  p.audience=['followers','friends'].includes(row.audience)?row.audience:'';
+}
+/* v14.37: a post that is gone (deleted, archived by its author, or no longer
+   visible to me) while its detail or reply screen is open: the screen says so,
+   as common social apps do, and replying is no longer offered */
+function paintPostGone(s){
+  if(!s?.isConnected || s.dataset.gone) return;
+  s.dataset.gone='1';
+  s._repaintReplies=null; s._syncReplies=null;
+  const sc=s.querySelector('.js-scroll');
+  if(sc) sc.innerHTML=`<div class="empty"><h3>この投稿は削除されました</h3><p>または、見られなくなりました</p></div>`;
+  s.querySelector('.reply-dock')?.remove();
+  s.querySelectorAll('#pdMore,#rdMore').forEach(b=>{ b.style.visibility='hidden'; b.disabled=true; });   /* .iconbtn's display wins over [hidden] */
+}
 async function cloudRefreshPostReplies(p){
-  if(!CLOUD.enabled || !p?.id || !p.cloud) return p?.rep||[];
+  if(!CLOUD.enabled || !p?.id || !p.cloud || p._gone) return p?.rep||[];
 
   const sb=CLOUD.client, me=CLOUD.userId;
   /* v14.11: the post's likes are fetched with its replies, so post detail and the
      通知 tab (which hides withdrawn likes) always agree */
-  const [rows,postLikes]=await Promise.all([
+  const [rows,postLikes,postRows]=await Promise.all([
     cloudRows(
       sb.from('replies')
         .select('*')
@@ -4874,8 +4898,18 @@ async function cloudRefreshPostReplies(p){
         .order('created_at',{ascending:true})
         .limit(1000)
     ),
-    cloudRows(sb.from('post_likes').select('user_id').eq('post_id',p.id))
+    cloudRows(sb.from('post_likes').select('user_id').eq('post_id',p.id)),
+    /* v14.37: the post itself, with its replies */
+    cloudRows(sb.from('posts').select('id,body,archived,author_id,audience').eq('id',p.id))
   ]);
+  const pr=postRows[0];
+  if(!pr || (pr.archived && localKey(pr.author_id)!=='me')){
+    p._gone=true;
+    $$(`.screen[data-post="${CSS.escape(String(p.id))}"]`).forEach(paintPostGone);
+    cloudDropPosts([p.id]);
+    return p.rep||[];
+  }
+  cloudApplyPostRow(p,pr);
   cloudApplyPostLikes(p,postLikes);
   /* replies this device showed that the server no longer has */
   const stillThere=new Set(rows.map(r=>String(r.id)));
@@ -8526,21 +8560,27 @@ function pushFollowList(uid,kind){
   };
   paint();
   push(s);
-  /* v14.9: profiles are loaded on demand, so people in this list may not be
-     known yet — fetch them and paint the list again */
-  if(CLOUD.enabled && kind!=='fav'){
-    const missing=[...new Set((S.followRows||[])
-      .filter(r=>r.f===uid || r.t===uid)
-      .map(r=>r.f===uid?r.t:r.f))]
-      .filter(id=>!S.users[id])
-      .map(cloudKey);
-    if(missing.length){
-      cloudFetchProfileRows(missing).then(rows=>{
-        rows.forEach(row=>cloudApplyProfileRow(row));
-        if(rows.length && s.isConnected) paint();
-      }).catch(e=>console.warn('[iroha cloud] follow list profiles',e));
-    }
+  /* v14.37: the list comes from the server when it opens and on pull-to-refresh, as
+     common social apps do: my own lists (and お気に入り) through the relations sync,
+     someone else's from their follow rows. People not known yet are fetched with
+     them. The list is painted again only if it changed. */
+  const listSig=()=>JSON.stringify(followListUids(uid,kind).map(id=>{
+    const x=S.users[id]||{}; return [id,x.name,x.handle,x.av,x.img||'',!!x.following,!!x.followsMe];
+  }));
+  const sync=async()=>{
+    if(!CLOUD.enabled) return;
+    if(uid==='me' || kind==='fav') await cloudSync({rel:true});
+    else await cloudRefreshFollowRows(uid);
+  };
+  if(CLOUD.enabled){
+    const before=listSig();
+    sync().then(()=>{ if(s.isConnected && listSig()!==before) paint(); })
+      .catch(e=>console.warn('[iroha cloud] follow list',e));
   }
+  attachPTR(body,s,async()=>{
+    try{ await sync(); }catch(e){ cloudErr('refresh follow list',e); }
+    if(s.isConnected) paint();
+  });
 }
 document.addEventListener('click',e=>{
   const b=e.target instanceof Element ? e.target.closest('[data-fl]') : null;
@@ -8943,6 +8983,27 @@ function pushProfile(uid){
 /* One person's profile, straight from the server: profile row, follow relations,
    and their posts (deleted / no-longer-visible ones are dropped, new ones added,
    like / reply numbers refreshed). The posts it adds never go into the Home feed. */
+/* v14.37: the follow rows that involve one person replace what this device had for
+   them; people in them not known yet are fetched (the follow counts and lists
+   only count people in S.users). Used by the profile screen and the follow lists. */
+async function cloudApplyFollowRowsFor(uid,followRows){
+  S.followRows=(S.followRows||[]).filter(r=>r.f!==uid && r.t!==uid)
+    .concat(followRows.map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)})));
+  const unknownRelated=followRows.flatMap(r=>[r.follower_id,r.followee_id]).filter(id=>id && !S.users[localKey(id)]);
+  if(unknownRelated.length){
+    for(const row of await cloudFetchProfileRows(unknownRelated)) cloudApplyProfileRow(row);
+  }
+  const u=S.users[uid];
+  if(u){
+    u.following=S.followRows.some(r=>r.f==='me'&&r.t===uid);
+    u.followsMe=S.followRows.some(r=>r.f===uid&&r.t==='me');
+  }
+}
+async function cloudRefreshFollowRows(uid){
+  const cid=cloudKey(uid); if(!cid || !cloudUserKeyIsReal(uid)) return;
+  const rows=await cloudRowsOptional(CLOUD.client.from('follows').select('follower_id,followee_id').or(`follower_id.eq.${cid},followee_id.eq.${cid}`));
+  await cloudApplyFollowRowsFor(uid,rows);
+}
 async function cloudRefreshProfile(uid){
   const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
   if(!cid) return;
@@ -8962,18 +9023,7 @@ async function cloudRefreshProfile(uid){
       dmPolicy:['all','replied','fav'].includes(pr.dm_policy)?pr.dm_policy:'all'});
   }
   /* follow relations that involve this person */
-  S.followRows=(S.followRows||[]).filter(r=>r.f!==uid && r.t!==uid)
-    .concat(followRows.map(r=>({f:localKey(r.follower_id),t:localKey(r.followee_id)})));
-  /* v14.9: the follow counts and lists only count people in S.users, and the
-     reload no longer loads every profile — fetch the ones still missing */
-  const unknownRelated=followRows.flatMap(r=>[r.follower_id,r.followee_id]).filter(id=>id && !S.users[localKey(id)]);
-  if(unknownRelated.length){
-    for(const row of await cloudFetchProfileRows(unknownRelated)) cloudApplyProfileRow(row);
-  }
-  if(u){
-    u.following=S.followRows.some(r=>r.f==='me'&&r.t===uid);
-    u.followsMe=S.followRows.some(r=>r.f===uid&&r.t==='me');
-  }
+  await cloudApplyFollowRowsFor(uid,followRows);
   /* their posts: drop what the server no longer gives me, add what is new */
   const got=new Set(postRows.map(r=>r.id));
   const oldestTs=postRows.length>=100 ? new Date(postRows[postRows.length-1].created_at).getTime() : 0;
@@ -9802,7 +9852,7 @@ function pushPostDetail(pid){
           const now=livePost();
           if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; now.likes=cur.likes; now.liked=cur.liked; }
           dropDeletingReplies(now);
-          if(!s.isConnected) return;
+          if(!s.isConnected || s.dataset.gone) return;
           if(syncForce || replySig()!==paintedSig){ syncForce=false; refreshRepliesView(); }
           else paintLike();
         }while(syncAgain && s.isConnected);
@@ -10167,7 +10217,7 @@ function pushReplyDetail(pid, rid){
         const now=livePost();
         if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; }
         dropDeletingReplies(now);
-        if(s.isConnected && (force || sig()!==paintedSig)) paint();
+        if(s.isConnected && !s.dataset.gone && (force || sig()!==paintedSig)) paint();
       }finally{ syncRun=null; }
     })();
     return syncRun;
@@ -11445,9 +11495,17 @@ function pushSearch(){
         st.done=rows.length<SEARCH_PAGE;
         /* like the profile screen: only rows I don't have yet, and never into Home */
         const unknown=rows.filter(r=>!S.posts.some(p=>p.id===r.id));
+        const held=rows.filter(r=>!unknown.includes(r));
         if(unknown.length){
           const got=await cloudAddPostRows(unknown);
           got.forEach(p=>{ p.profileOnly=true; });
+        }
+        /* v14.37: posts this device already held show the server's body and numbers
+           too (the new ones came with theirs) */
+        if(held.length){
+          held.forEach(r=>{ const p=S.posts.find(x=>x.id===r.id); if(p) cloudApplyPostRow(p,r); });
+          try{ await cloudRefreshPostCounts(held.map(r=>r.id)); }
+          catch(e){ console.warn('[iroha cloud] search counts',e); }
         }
         if(my!==gen) return;
         rows.forEach(r=>{ if(S.posts.some(p=>p.id===r.id) && !st.ids.includes(r.id)){ st.ids.push(r.id); added.push(r.id); } });
@@ -11471,6 +11529,13 @@ function pushSearch(){
     if(scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<600) loadMore(tab);
   }
   scroller.addEventListener('scroll',fillCheck,{passive:true});
+  /* v14.37: pull to refresh searches again from the top, in the current tab (as X
+     does); what is on screen stays until the new results arrive */
+  attachPTR(scroller,s,async()=>{
+    if(!query){ paintAll(); return; }
+    gen++; reset();
+    await loadMore(tab);
+  });
 
   list.onclick=e=>{
     const row=e.target instanceof Element ? e.target.closest('[data-su]') : null;
@@ -14590,6 +14655,17 @@ async function cloudAddPostRows(rows){
 /* Posts already on screen: drop the ones that were deleted (or are no longer
    visible to me — archived, audience changed, blocked), then write only the
    like / reply numbers that changed. */
+/* v14.37: the server's like / reply numbers for any posts (search results already held) */
+async function cloudRefreshPostCounts(ids){
+  const list=[...new Set(ids)].filter(id=>{ const p=S.posts.find(x=>x.id===id); return p && p.cloud && !p.pending && !p.failed; });
+  if(!list.length) return;
+  const [likes,reps]=await Promise.all([
+    cloudRowsIn(c=>CLOUD.client.from('post_likes').select('post_id,user_id').in('post_id',c),list),
+    cloudRowsIn(c=>CLOUD.client.from('replies').select('id,post_id').in('post_id',c),list)
+  ]);
+  const likesBy=cloudGroupBy(likes,'post_id'), repsBy=cloudGroupBy(reps,'post_id');
+  list.forEach(id=>{ const p=S.posts.find(x=>x.id===id); if(p) cloudApplyServerCounts(p,likesBy.get(id)||[],(repsBy.get(id)||[]).map(r=>r.id)); });
+}
 async function cloudRefreshVisibleCounts(){
   const sb=CLOUD.client;
   const ids=[...new Set(S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed).map(p=>p.id))];
