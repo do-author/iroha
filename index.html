@@ -3984,6 +3984,22 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
 #auditPanel .ap-note{opacity:.7; margin:3px 0}
 #auditPanel .ap-row{padding:6px 0; border-bottom:1px solid rgba(255,255,255,.08); word-break:break-all}
 #auditPanel .ap-hist{opacity:.75; margin-top:10px}
+/* v14.40: report sheet (reasons in two columns so the sheet fits small phones) */
+.rp-sheet .lead{text-align:left}
+.rp-list{display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:16px}
+.rp-list button{
+  padding:11px 10px; border-radius:13px; border:1.5px solid var(--line);
+  background:var(--field); color:var(--ink); font-size:13.5px; font-weight:700; line-height:1.3; text-align:center;
+  transition:transform var(--dur-2) var(--spring), border-color var(--dur-2) linear;
+}
+.rp-list button:active{transform:scale(.96)}
+.rp-list button.on{border-color:#E0245E; color:#E0245E; background:transparent}
+.rp-detail{
+  display:block; width:100%; margin-top:12px; padding:11px 13px; min-height:64px; max-height:110px;
+  border:1.5px solid var(--line); border-radius:13px; background:var(--field);
+  font-size:14px; font-weight:600; line-height:1.55; resize:none;
+}
+.rp-sheet .bigbtn[disabled]{opacity:.42}
 </style>
 </head>
 <body>
@@ -4008,7 +4024,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.39';
+const APP_VER='14.40';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4057,6 +4073,8 @@ const CLOUD={
   rtQueue:[], rtSeq:0,
   dmChannel:null, dmChannelKey:'',
   postChannels:new Map(),
+  /* v14.40: my own suspension ({reason, until ms or 0}) or null; see cloudApplySuspension */
+  suspension:null, suspensionCheckedAt:0,
   /* v14.38: private Broadcast channels (deletes) and the profile channel */
   userChannel:null, postBc:new Map(), profileChannel:null, profileChannelKey:'', profileChTimer:0,
   /* What this device has learned is gone, shared by post detail and the 通知 tab so
@@ -4080,7 +4098,19 @@ function cloudUserKeyIsReal(uid){
 }
 function cloudErr(where,err){
   console.error('[iroha cloud]',where,err);
-  if(document.getElementById('app')) toast('通信に失敗しました。あとでもう一度お試しください');
+  if(!document.getElementById('app')) return;
+  const text=String(err?.message||err||'');
+  /* v14.40: refused because my account is suspended (sql/moderation-2-suspend.sql).
+     Storage refuses with a plain RLS error, so that one is read as a suspension only
+     when this device already knows about it. */
+  if(text.includes('account_suspended') || (isSuspended() && /row-level security|403|unauthorized/i.test(text))){
+    if(!CLOUD.suspension) CLOUD.suspension={reason:'',until:0};
+    cloudCheckSuspension(true).catch(()=>{});
+    toast(SUSPENDED_TOAST,{hold:2600});
+    return;
+  }
+  if(text.includes('dm_peer_suspended')){ toast('この相手には現在メッセージを送れません',{hold:2600}); return; }
+  toast('通信に失敗しました。あとでもう一度お試しください');
 }
 function must(data){
   if(data && data.error) throw data.error;
@@ -5177,9 +5207,118 @@ async function cloudFetchRelRows(){
     cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
     /* v14.9: only the follow rows that involve me */
     cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('follower_id',me)),
-    cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('followee_id',me))
-  ]);
+    cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('followee_id',me)),
+    /* v14.40: my own suspension row, if any (only mine is readable) */
+    cloudRowsOptional(sb.from('user_suspensions').select('reason,until').eq('user_id',me))
+  ]).then(([a,b,c,d,e,f])=>{ CLOUD.suspensionCheckedAt=Date.now(); cloudApplySuspension(f[0]||null); return [a,b,c,d,e]; });
   return {favOut,blocks,mutes,follows:[...followsOut,...followsIn]};
+}
+/* =========================================================
+   MODERATION (v14.40): suspension notice and reports
+   sql/moderation-1-reports.sql (reports), -2-suspend.sql (suspensions).
+   The server refuses every write of a suspended account; this only explains it.
+   ========================================================= */
+const SUSPENDED_TOAST='アカウントが利用停止中のため、この操作はできません';
+function isSuspended(){
+  const x=CLOUD.suspension; if(!CLOUD.enabled || !x) return false;
+  return !x.until || x.until>Date.now();
+}
+function cloudApplySuspension(row){
+  const was=isSuspended();
+  const until=row?.until ? new Date(row.until).getTime() : 0;
+  CLOUD.suspension=(row && (!until || until>Date.now())) ? {reason:row.reason||'',until} : null;
+  if(isSuspended() && !was) setTimeout(showSuspendedNotice,400);
+}
+/* my row again (at most every 30 s unless forced), so a lifted suspension clears soon */
+async function cloudCheckSuspension(force=false){
+  if(!CLOUD.enabled || !CLOUD.client || !CLOUD.userId) return;
+  if(!force && Date.now()-CLOUD.suspensionCheckedAt<30000) return;
+  CLOUD.suspensionCheckedAt=Date.now();
+  const rows=await cloudRowsOptional(CLOUD.client.from('user_suspensions').select('reason,until').eq('user_id',CLOUD.userId));
+  cloudApplySuspension(rows[0]||null);
+}
+/* call first in a write action: true (and a toast) while suspended */
+function suspendedStop(){
+  if(!isSuspended()) return false;
+  haptic(8);
+  toast(SUSPENDED_TOAST,{hold:2600});
+  cloudCheckSuspension().catch(()=>{});
+  return true;
+}
+function showSuspendedNotice(){
+  if($('#suspSheet') || !isSuspended()) return;
+  const x=CLOUD.suspension, d=x.until?new Date(x.until):null;
+  const until=d?`${d.getMonth()+1}月${d.getDate()}日 ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}まで、`:'';
+  const sheet=el(`<div class="sheet" id="suspSheet">
+    <div class="grab"></div>
+    <h3 style="margin-top:10px">アカウントが利用停止中です</h3>
+    <p class="lead">${esc(until)}投稿・返信・メッセージ・いいね・フォローなどができません。見ることはできます。${x.reason?`<br>理由：${esc(x.reason)}`:''}</p>
+    <button class="bigbtn" id="suspOk">OK</button>
+  </div>`);
+  $('#overlays').appendChild(sheet);
+  showScrim(true, close);
+  raf(()=>sheet.classList.add('on'));
+  $('#suspOk',sheet).onclick=close;
+  function close(){ sheet.classList.remove('on'); showScrim(false); setTimeout(()=>sheet.remove(),520); }
+}
+
+const REPORT_REASONS=[
+  ['spam','スパム・宣伝'], ['harassment','嫌がらせ・攻撃'],
+  ['sexual','性的な内容'], ['violence','暴力・自傷・危険'],
+  ['personal_info','個人情報'], ['impersonation','なりすまし'],
+  ['minor_safety','未成年の安全'], ['other','その他']
+];
+/* target: {kind:'post'|'reply'|'user'|'message', id (server uuid), uid (local key of the owner), label} */
+function openReportSheet(target){
+  if($('#rpSheet')) return;
+  if(!CLOUD.enabled){ toast('デモでは報告は送信されません'); return; }
+  if(!target?.id || !cloudRtIsUuid(target.id)){ toast('この内容はまだ報告できません'); return; }
+  const dmNote=target.kind==='message'
+    ? 'このメッセージと、その前の10件までの会話が運営に送られます。'
+    : '';
+  const sheet=el(`<div class="sheet rp-sheet" id="rpSheet">
+    <div class="grab"></div>
+    <h3 style="margin-top:10px">${esc(target.label)}を報告</h3>
+    <p class="lead">理由を選んでください。運営が内容を確認します。報告したことは相手に通知されません。${esc(dmNote)}</p>
+    <div class="rp-list">${REPORT_REASONS.map(([k,t])=>`<button type="button" data-r="${k}">${esc(t)}</button>`).join('')}</div>
+    <textarea class="rp-detail" id="rpDetail" maxlength="500" rows="2" placeholder="くわしく（任意・500字まで）"></textarea>
+    <button class="bigbtn danger" id="rpGo" disabled>報告する</button>
+    <button class="textlink" id="rpNo">キャンセル</button>
+  </div>`);
+  let reason='', busy=false;
+  $('#overlays').appendChild(sheet);
+  showScrim(true, close);
+  raf(()=>sheet.classList.add('on'));
+  $('.rp-list',sheet).onclick=e=>{
+    const b=e.target.closest('[data-r]'); if(!b) return;
+    haptic(5); reason=b.dataset.r;
+    $$('.rp-list button',sheet).forEach(x=>x.classList.toggle('on',x===b));
+    $('#rpGo',sheet).disabled=false;
+  };
+  $('#rpNo',sheet).onclick=close;
+  $('#rpGo',sheet).onclick=async()=>{
+    if(!reason || busy) return;
+    busy=true; $('#rpGo',sheet).disabled=true;
+    const detail=$('#rpDetail',sheet).value.trim().slice(0,500);
+    const r=await CLOUD.client.from('reports').insert({
+      id:newRowId(), target_kind:target.kind, target_id:target.id, reason, detail
+    }).then(x=>x,e=>({error:e}));
+    const err=r?.error, text=String(err?.message||'');
+    if(err && String(err.code)!=='23505'){
+      busy=false; $('#rpGo',sheet).disabled=false;
+      if(text.includes('report_rate_limited')) toast('報告の上限に達しました。しばらくしてからお試しください',{hold:2600});
+      else if(text.includes('report_target_missing') || String(err.code)==='42501') toast('この内容は報告できません。削除された可能性があります',{hold:2600});
+      else cloudErr('report',err);
+      return;
+    }
+    close();
+    haptic(12);
+    toast(err?'この内容はすでに報告済みです':'報告を送信しました。運営が確認します');
+    /* as common apps do: offer to block the person right away */
+    const uid=target.uid;
+    if(uid && uid!=='me' && S.users[uid] && !S.blocked.includes(uid)) setTimeout(()=>confirmBlock(uid),900);
+  };
+  function close(){ sheet.classList.remove('on'); showScrim(false); setTimeout(()=>sheet.remove(),520); }
 }
 async function cloudApplyRelRows(r,loadProfiles){
   const me=CLOUD.userId;
@@ -7521,14 +7660,19 @@ function finishPostUploadStatus(bar,ok=true){
 
 /* ---------- toast ---------- */
 let toastTimer=null;
-function toast(msg){
+/* v14.40: hold keeps this message on screen for that many ms; other toasts in the
+   meantime are dropped (a failed action shows a generic toast right after cloudErr) */
+let TOAST_HOLD_UNTIL=0;
+function toast(msg,{hold=0}={}){
+  if(!hold && Date.now()<TOAST_HOLD_UNTIL) return;
+  if(hold) TOAST_HOLD_UNTIL=Date.now()+hold;
   const wrap=$('#toasts');
   wrap.innerHTML='';
   const t=el(`<div class="toast">${I.check}<span>${esc(msg)}</span></div>`);
   wrap.appendChild(t);
   haptic(10);
   clearTimeout(toastTimer);
-  toastTimer=setTimeout(()=>{ t.classList.add('bye'); setTimeout(()=>t.remove(),320); },1900);
+  toastTimer=setTimeout(()=>{ t.classList.add('bye'); setTimeout(()=>t.remove(),320); },Math.max(1900,hold));
 }
 
 /* press and hold — used for the chat row actions */
@@ -8291,6 +8435,7 @@ function onPostClick(e){
 
 function toggleLike(id, btn){
   const p=S.posts.find(x=>x.id===id); if(!p) return;
+  if(suspendedStop()) return;
   p.liked=!p.liked; p.likes+=p.liked?1:-1;
   cloudSetPostLike(p).catch(e=>{ p.liked=!p.liked; p.likes+=p.liked?1:-1; syncCard(p); cloudErr('like',e); });
   haptic(p.liked?12:5);
@@ -8953,6 +9098,7 @@ function pushProfile(uid){
     }
     else if(!isBlocked){
     $('#followBtn',body).onclick=()=>{
+      if(suspendedStop()) return;
       const on=!u.following; u.following=on; haptic(10);
       u.followers=Math.max(0,(u.followers||0)+(on?1:-1));
       S.users.me.followingCount=Math.max(0,(S.users.me.followingCount||0)+(on?1:-1));
@@ -8971,6 +9117,7 @@ function pushProfile(uid){
       const fc=$('.follow-counts',body); if(fc) fc.outerHTML=followCountsHTML(u);
     };
     $('#favBtn',body).onclick=()=>{
+      if(suspendedStop()) return;
       u.fav=!u.fav; haptic(10);
       cloudSetFavorite(uid,u.fav).catch(e=>cloudErr('favorite',e));
       toast(u.fav?'お気に入りに追加しました':'お気に入りを解除しました');
@@ -9270,7 +9417,8 @@ function pushThread(cid){
   $('#thMore',s).onclick=()=>openMenu([
     {t:'プロフィールを見る', fn:()=>pushProfile(c.u)},
     {t:'通知をオフにする', fn:()=>toast('通知をオフにしました')},
-    {t:'ブロックする', danger:true, fn:()=>confirmBlock(c.u)}
+    {t:'ブロックする', danger:true, fn:()=>confirmBlock(c.u)},
+    {t:'報告する', danger:true, fn:()=>openReportSheet({kind:'user', id:cloudKey(c.u), uid:c.u, label:(S.users[c.u]?.name||'この相手')})}
   ]);
 
   const th=$('#thread',s);
@@ -9355,6 +9503,7 @@ function pushThread(cid){
   function fire(){
     const t=inp.value.trim(), picked=dmAtts.slice();
     if(!t && !picked.length) return;
+    if(suspendedStop()) return;
     if(!canSendDmNow(c)){ notifyDmWait(); return; }
     if(picked.some(p=>p.kind==='image'||p.kind==='video') && !favoredBy(c.u)){
       toast('お気に入りされてないので送信できません');
@@ -9720,7 +9869,8 @@ function appendMsg(th,c,m,animate,i=0){
     ${timeHTML}
   </div>`);
 
-  if(m.me) holdMenu(row, ()=>{
+  /* v14.40: the other person's messages too (copy / report) */
+  if(m.me || (!m.sys && c.cloud && m.id)) holdMenu(row, ()=>{
     /* cloudSync may replace chat/message JS objects, while this DOM node stays alive. */
     const liveC=S.chats.find(x=>x.id===c.id)||c;
     const liveM=(liveC.msgs||[]).find(x=>threadMessageKey(x)===key)||m;
@@ -10112,6 +10262,7 @@ function wireReplyList(list,{getPost,repaint,replyTo}){
     const lk=e.target.closest('[data-replike]');
     if(lk){
       const r=findRep(lk.dataset.replike); if(!r) return;
+      if(suspendedStop()) return;
       r.liked=!r.liked; r.likes+=r.liked?1:-1;
       cloudSetReplyLike(r).catch(e=>cloudErr('reply like',e));
       haptic(r.liked?11:5);
@@ -10248,6 +10399,7 @@ function pushReplyDetail(pid, rid){
     const likeBtn=$('#rdLike',s);
     likeBtn.onclick=()=>{
       const cur=focus(); if(!cur) return;
+      if(suspendedStop()) return;
       cur.liked=!cur.liked; cur.likes+=cur.liked?1:-1;
       cloudSetReplyLike(cur).catch(e=>cloudErr('reply like',e));
       haptic(cur.liked?12:5);
@@ -10371,8 +10523,8 @@ function openReplyMenu(ref, after){
   }else{
     items.push(
       {t:S.muted.includes(r.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(r.u)},
-      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(r.u)}
-      /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(r.u)},
+      {t:'報告する', danger:true, fn:()=>openReportSheet({kind:'reply', id:r.id, uid:r.u, label:'この返信'})}
     );
   }
   openMenu(items);
@@ -10409,6 +10561,7 @@ function focusAfterModalShown(modal, field){
    ========================================================= */
 function openReplyCompose(p, toReply, done){
   if($('#replyM')) return;
+  if(suspendedStop()) return;
   /* v14.25: the post composer (openCompose) as the base, with what is being answered
      on top: its author, text and a "返信先: @handle" line, joined to my input by the
      rail line (X style). Answering a reply makes it a reply to that reply. */
@@ -11053,11 +11206,18 @@ function pushSettings(){
 
 /* unsend: the message simply stops existing — no tombstone, no notice */
 function openMessageMenu(c, m, th){
-  openMenu([
-    ...(m.t ? [{t:'テキストをコピー', fn:()=>{
+  const copy=m.t ? [{t:'テキストをコピー', fn:()=>{
       try{ navigator.clipboard.writeText(m.t); toast('コピーしました'); }
       catch(e){ toast('コピーできませんでした'); }
-    }}] : []),
+    }}] : [];
+  /* v14.40: a message from the other person: copy or report */
+  if(!m.me){
+    openMenu([...copy,
+      {t:'報告する', danger:true, fn:()=>openReportSheet({kind:'message', id:m.id, uid:c.u, label:'このメッセージ'})}]);
+    return;
+  }
+  openMenu([
+    ...copy,
     {t:'送信を取り消す', danger:true, fn:()=>{
       const i=c.msgs.indexOf(m);
       if(i<0) return;
@@ -11259,7 +11419,7 @@ const GUIDE_TEXT=[
   ['見たくないものは遠ざけられます',
    'ミュートは静かに距離を置く方法、ブロックは完全に断つ方法です。どちらも相手には通知されません。'],
   ['やめてほしいこと',
-   '個人を特定できる情報の投稿、他の人を傷つける言葉、宣伝目的の連投はお控えください。']
+   '個人を特定できる情報の投稿、他の人を傷つける言葉、宣伝目的の連投はお控えください。報告は「…」から行えます。']
 ];
 const ABOUT_TEXT=()=>[
   ['iroha '+APP_VER, 'まとまらない気持ちを、そのまま置いていけるSNS。'],
@@ -11285,6 +11445,7 @@ function pushDoc(title, blocks){
 const SWATCHES=['amber','slate','moss','plum','stone'];
 const SW_HEX={amber:'#E8B93C', slate:'#4B7093', moss:'#5A9163', plum:'#7C4FBF', stone:'#84807A'};
 function pushEdit(){
+  if(suspendedStop()) return;
   const u=S.users.me;
   const draft={name:u.name, handle:u.handle, bio:u.bio, av:u.av, img:u.img||null,
                banner:u.banner||null, gender:u.gender||'secret'};
@@ -13966,6 +14127,7 @@ const REQUEST_IN_FLIGHT=new Set();
 const DM_START_CHECKING=new Set();
 function openRequest(postId, uidOverride, startChecked=false){
   if($('#reqSheet')) return;
+  if(suspendedStop()) return;
   const p = postId ? S.posts.find(x=>x.id===postId) : null;
   const uid = uidOverride || (p && p.u); if(!uid) return;
   if(REQUEST_IN_FLIGHT.has(uid)){ toast('送信中です'); return; }
@@ -14144,8 +14306,8 @@ function openPostMenu(pid){
   }else{
     items.push(
       {t:S.muted.includes(p.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(p.u)},
-      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(p.u)}
-      /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(p.u)},
+      {t:'報告する', danger:true, fn:()=>openReportSheet({kind:'post', id:p.id, uid:p.u, label:'この投稿'})}
     );
   }
   openMenu(items);
@@ -14226,7 +14388,7 @@ function openProfileMenu(uid,repaint){
     );
   }
 
-  /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
+  items.push({t:'報告する', danger:true, fn:()=>openReportSheet({kind:'user', id:cloudKey(uid), uid, label:u.name})});
   openMenu(items);
 }
 
@@ -14329,8 +14491,11 @@ function openNoteMenu(nid){
   openMenu([
     {t:'この通知を削除', fn:()=>deleteNote(nid)},
     {t:S.muted.includes(n.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(n.u)},
-    {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(n.u)}
-    /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
+    {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(n.u)},
+    /* a reply notification reports that reply; the others report the person */
+    {t:'報告する', danger:true, fn:()=>openReportSheet(n.kind==='reply' && n.r
+      ? {kind:'reply', id:n.r, uid:n.u, label:'この返信'}
+      : {kind:'user', id:cloudKey(n.u), uid:n.u, label:u.name})}
   ]);
 }
 function deleteNote(nid){
@@ -14362,6 +14527,7 @@ function confirmSheet({title, lead, go, danger, fn}){
 
 /* ---------- compose modal ---------- */
 function openCompose(){
+  if(suspendedStop()) return;
   const fab=$('#fab'); if(fab) fab.classList.add('x');
   const m=el(`<div class="modal" id="composeM">
     <header class="navbar">
