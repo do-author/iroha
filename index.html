@@ -3947,6 +3947,13 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
 .search-more{display:inline-block; padding:10px 14px; font-size:13px; font-weight:700; color:var(--ink-3);
   background:none; border:0; font-family:inherit}
 .search-retry{color:var(--ink-2); text-decoration:underline; cursor:pointer}
+
+/* v14.26 keyboard open (iOS): see KEYBOARD in the script */
+html.kb-open{--safe-b:0px}
+html.kb-open #navwrap{visibility:hidden !important; pointer-events:none !important}
+html.kb-open .home-sky,
+html.kb-open .dm-sky-lite,
+html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !important}
 </style>
 </head>
 <body>
@@ -3971,7 +3978,7 @@ html[data-theme] .navbtn[data-tab] .bdg.soft{
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.25';
+const APP_VER='14.26';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -9185,8 +9192,9 @@ function pushPostDetail(pid){
    REPLY THREADS (v14.25)  —  X style: a post lists its direct replies; tapping a
    reply opens that reply's own screen with the replies to it.
    r.pr is the reply it answers (replies.parent_reply_id). Deleting a reply deletes
-   every reply under it too (sql/reply-cascade.sql). A reply whose parent is hidden
-   from me (blocked) is shown as a reply to the post.
+   every reply under it too (sql/reply-cascade.sql). If a reply is hidden from me
+   (blocked, or not returned by the server), nothing under it is shown either: it is
+   never moved up to be a reply to the post.
    ========================================================= */
 /* a reply's id plus the ids of every reply under it (its replies, theirs, …) */
 function replySubtreeIds(p,id){
@@ -9213,8 +9221,23 @@ function replyChildren(p,parent){
     const pid=String(parent.id);
     return rep.filter(x=>x.pr!=null && String(x.pr)===pid && String(x.id)!==pid);
   }
-  const ids=new Set(rep.filter(x=>x.id).map(x=>String(x.id)));
-  return rep.filter(x=>x.pr==null || !ids.has(String(x.pr)) || String(x.pr)===String(x.id));
+  /* v14.26: only real replies to the post; one whose parent is missing stays hidden */
+  return rep.filter(x=>x.pr==null || String(x.pr)===String(x.id));
+}
+/* can this reply be shown: it, and every reply above it, exists here and is visible */
+function replyReachable(p,r){
+  if(!replyIsVisible(r)) return false;
+  const seen=new Set();
+  let cur=r;
+  while(cur && cur.pr!=null && String(cur.pr)!==String(cur.id)){
+    const k=String(cur.pr);
+    if(seen.has(k)) return false;
+    seen.add(k);
+    const up=(p?.rep||[]).find(x=>String(x.id)===k);
+    if(!up || !replyIsVisible(up)) return false;
+    cur=up;
+  }
+  return true;
 }
 /* the chain above a reply, oldest first (the post itself is not included) */
 function replyAncestors(p,r){
@@ -9370,7 +9393,7 @@ function pushReplyDetail(pid, rid){
     livePost();
     paintedSig=sig();
     const r=focus();
-    if(!r || !replyIsVisible(r)){
+    if(!r || !replyReachable(p,r)){
       chain.innerHTML='';
       focusBox.innerHTML=`<div class="rep-empty">この返信は削除されたか、表示できません。</div>`;
       list.innerHTML='';
@@ -14421,6 +14444,49 @@ function openFirstSetup(prefill={}){
 
     setTimeout(()=>nm.focus({preventScroll:true}),80);
   });
+}
+
+/* =========================================================
+   KEYBOARD (v14.26)  —  iOS: when the keyboard opens, Safari pans the whole page up
+   to show the field, so the top bar (返信's キャンセル / 返信, the DM header, the
+   search field) slid off screen. #app is instead sized to the visual viewport
+   (what is really visible above the keyboard): top bars stay where they are and
+   bottom bars (DM / reply input) sit right on the keyboard.
+   - the DM message list keeps its distance from the bottom, so it rises with the input
+   - while it is open the safe-area gap under bottom bars is dropped (the keyboard
+     covers the home indicator) and the tab bar is hidden
+   - the night skies keep their full height, so DM looks the same
+   ========================================================= */
+const KB={open:false, raf:0, full:0};
+function kbApply(){
+  KB.raf=0;
+  const vv=window.visualViewport, app=document.getElementById('app');
+  if(!vv || !app) return;
+  const full=document.documentElement.clientHeight;          /* the layout viewport: does not shrink */
+  const open = Math.abs((vv.scale||1)-1)<0.01 && full-vv.height>120;
+  /* DM lists: remember how far from the bottom they are, to keep it after resizing */
+  const threads=[...app.querySelectorAll('.thread')].map(th=>[th, th.scrollHeight-th.scrollTop-th.clientHeight]);
+  if(open){
+    if(!KB.open){ KB.full=full; document.documentElement.style.setProperty('--kb-full-h', full+'px'); }
+    app.style.top=Math.max(0,vv.offsetTop)+'px';
+    app.style.height=vv.height+'px';
+    app.style.bottom='auto';
+  }else{
+    app.style.top=''; app.style.height=''; app.style.bottom='';
+  }
+  document.documentElement.classList.toggle('kb-open',open);
+  threads.forEach(([th,d])=>{ th.scrollTop=Math.max(0, th.scrollHeight-th.clientHeight-Math.max(0,d)); });
+  /* iOS can leave the page panned once the keyboard is gone */
+  if(!open && KB.open && (window.scrollY || document.documentElement.scrollTop)) window.scrollTo(0,0);
+  KB.open=open;
+}
+function kbSchedule(){ if(!KB.raf) KB.raf=requestAnimationFrame(kbApply); }
+if(window.visualViewport){
+  visualViewport.addEventListener('resize',kbSchedule);
+  visualViewport.addEventListener('scroll',kbSchedule);
+  window.addEventListener('resize',kbSchedule);
+  document.addEventListener('focusin',kbSchedule);
+  document.addEventListener('focusout',()=>setTimeout(kbSchedule,60));
 }
 
 /* =========================================================
