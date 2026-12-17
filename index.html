@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.33';
+const APP_VER='14.34';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4033,7 +4033,9 @@ function pushConfigured(){
 
 const CLOUD={
   enabled:false, client:null, userId:null, channel:null,
-  reloading:false, reloadAgain:false, reloadAgainApplyPosts:false, reloadTimer:null, feedDirty:false,
+  reloading:false, reloadTimer:null, feedDirty:false,
+  /* v14.34 sync parts (cloudSync) */
+  syncAgain:null, syncWaiters:[], syncPending:null, rel:null, notePostMissing:new Set(),
   /* v14.13 light check (cloudPollDiff) */
   polling:false, pollTimer:null, rtLive:false, hiddenAt:0, newPostCount:0, newPostRows:[], newPostsLoading:false,
   relSig:null, chatIdsSig:null, noteRowIds:[], likeBusy:new Map(),
@@ -5063,288 +5065,368 @@ function cloudViewSignature(){
   return JSON.stringify([users,posts,chats,notes,seen,blocked,muted]);
 }
 
-async function cloudReloadAll(initial=false, applyPosts=true, earlyPaint=false){
+/* =========================================================
+   SYNC PARTS (v14.34)
+   The old full reload (cloudReloadAll) is split into parts, and each caller asks
+   only for what can have changed, as common social apps do:
+   - rel   : favorites / blocks / mutes / follows that involve me, and the
+             profiles of those people (mine included)
+   - home  : the Home snapshot (newest 250 posts with their likes, replies and
+             reply likes). Only at launch: Home is never swapped in the
+             background (X style); new posts show as 「新しい投稿 n件」
+   - dm    : my chats, their states and the newest page of each
+   - notes : my newest 100 notifications (and the posts they point at that this
+             device does not have, cloudLoadNotePosts)
+   - counts: the numbers of the posts on Home and the 「新しい投稿」 check —
+             what a background "everything" sync does instead of home
+   Who asks for what:
+   - launch: rel + home + dm + notes (Home painted first)
+   - back after 5 min away / Realtime reconnected: rel + dm + notes + counts
+   - DM list pulled, a new or deleted chat, a message of an unknown chat,
+     the light check finding a chat / message change: dm
+   - the light check finding a relation change, someone following me: rel
+   - my profile pulled: rel (my profile and follow counts) + my posts page
+   - block: rel + dm; unblock: rel + dm + that person's posts in Home's window
+   Realtime and the light check keep applying what they apply in place, as before.
+   Parts asked for while a sync runs are merged into one more run afterwards.
+   ========================================================= */
+const SYNC_BG_ALL={rel:true,dm:true,notes:true,counts:true};
+function cloudSyncMerge(a,b){
+  const o={...(a||{})};
+  Object.keys(b||{}).forEach(k=>{ if(b[k]) o[k]=true; });
+  return o;
+}
+/* rows of any number of ids, 100 ids a request so the URL stays short */
+async function cloudRowsIn(make,ids){
+  const list=[...new Set((ids||[]).filter(Boolean))];
+  if(!list.length) return [];
+  const chunks=[]; for(let i=0;i<list.length;i+=100) chunks.push(list.slice(i,i+100));
+  return (await cloudMapLimit(chunks,4,c=>cloudRows(make(c)))).flat();
+}
+/* Profiles of the people a sync shows, fetched by id (v14.9). People known from
+   earlier stay in S.users; only someone asked for and not returned (a deleted
+   account) is dropped. People I blocked keep what we knew about them. */
+function cloudProfileLoader(){
+  const asked=new Set(), me=CLOUD.userId;
+  return async ids=>{
+    const want=[...new Set((ids||[]).filter(id=>id && !asked.has(id)))];
+    if(!want.length) return;
+    want.forEach(id=>asked.add(id));
+    const got=new Set();
+    for(const row of await cloudFetchProfileRows(want)){ got.add(row.id); cloudApplyProfileRow(row); }
+    for(const id of want){
+      if(got.has(id) || id===me || !cloudUserKeyIsReal(id)) continue;
+      const key=localKey(id);
+      if(S.blocked.includes(key)) continue;
+      delete S.users[key]; CLOUD.remoteUserIds.delete(key);
+    }
+    cloudApplyRelations();
+  };
+}
+/* my favorites and follows (from the last rel part) onto every person known here */
+function cloudApplyRelations(){
+  const r=CLOUD.rel; if(!r) return;
+  Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=r.favOut.has(id); u.favMe=false; });   /* v14.30: who favourited me is never sent; see cloudCheckDmPeer */
+  applyFollowRows(r.follows);
+}
+
+/* ---- rel ---- */
+async function cloudFetchRelRows(){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const [favOut,blocks,mutes,followsOut,followsIn]=await Promise.all([
+    cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
+    cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
+    cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
+    /* v14.9: only the follow rows that involve me */
+    cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('follower_id',me)),
+    cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('followee_id',me))
+  ]);
+  return {favOut,blocks,mutes,follows:[...followsOut,...followsIn]};
+}
+async function cloudApplyRelRows(r,loadProfiles){
+  const me=CLOUD.userId;
+  CLOUD.relSig=cloudRelSig(r.favOut,r.blocks,r.mutes,r.follows);
+  const serverBlocked=[...new Set(r.blocks.map(x=>localKey(x.blocked_id)).filter(x=>x&&x!=='me'))];
+  const blockListChanged=serverBlocked.slice().sort().join(',')!==S.blocked.slice().sort().join(',');
+  const blockedSet=new Set(serverBlocked);
+  const serverMuted=[...new Set(r.mutes.map(x=>localKey(x.muted_id)).filter(x=>x&&x!=='me'&&!blockedSet.has(x)))];
+  const muteListChanged=serverMuted.slice().sort().join(',')!==S.muted.slice().sort().join(',');
+  S.blocked=serverBlocked;
+  S.muted=serverMuted;
+  if(blockListChanged || muteListChanged) savePrefs();
+  CLOUD.rel={favOut:new Set(r.favOut.map(x=>x.target_id)), follows:r.follows};
+  const prevRel=new Map(Object.values(S.users).map(u=>[u.id,(u.following?1:0)+(u.followsMe?2:0)]));
+  await loadProfiles([
+    me,
+    ...r.favOut.map(x=>x.target_id),
+    ...r.blocks.map(x=>x.blocked_id), ...r.mutes.map(x=>x.muted_id),
+    ...r.follows.flatMap(x=>[x.follower_id,x.followee_id])
+  ]);
+  cloudApplyRelations();
+  /* someone I follow followed me back (now friends), or I started following on another device:
+     pick up their restricted posts in the background */
+  const gained=Object.values(S.users).filter(u=>u.id!=='me' && u.following &&
+    (!((prevRel.get(u.id)||0)&1) || (u.followsMe && !((prevRel.get(u.id)||0)&2)))).map(u=>u.id);
+  gained.forEach(uid=>cloudFetchRestrictedFromFollowing(uid).then(prependFeedPosts).catch(e=>cloudErr('restricted posts',e)));
+  return blockListChanged || muteListChanged;
+}
+
+/* ---- home (launch only) ---- */
+async function cloudApplyHomeRows(posts,loadProfiles){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const postIds=posts.map(p=>p.id);
+  const [postLikes,replies]=await Promise.all([
+    cloudRowsIn(c=>sb.from('post_likes').select('post_id,user_id').in('post_id',c),postIds),
+    cloudRowsIn(c=>sb.from('replies').select('*').in('post_id',c).order('created_at',{ascending:true}),postIds)
+  ]);
+  const likesByPost=new Map(), myPostLikes=new Set();
+  postLikes.forEach(x=>{ likesByPost.set(x.post_id,(likesByPost.get(x.post_id)||0)+1); if(x.user_id===me) myPostLikes.add(x.post_id); });
+  /* v14.32: likes of every reply, 100 ids a request; a like I am still sending is kept */
+  const replyLike=cloudReplyLikeIndex(await cloudReplyLikeRows(replies.map(r=>r.id)));
+  /* repliers and @-mentions */
+  await loadProfiles(replies.flatMap(r=>[r.author_id,r.reply_to]));
+  /* the per-person counters are rebuilt from this snapshot */
+  Object.values(S.users).forEach(u=>{ u.posts=0; u.replies=0; });
+  const repsByPost=new Map();
+  for(const r of replies){
+    const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
+      media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
+      ...replyLike(r.id),cloud:true};
+    if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
+    if(S.users[rr.u]) S.users[rr.u].replies=(S.users[rr.u].replies||0)+1;
+  }
+  const remotePosts=[];
+  for(const p of posts){
+    const rep=repsByPost.get(p.id)||[];
+    const lp={id:p.id,u:localKey(p.author_id),t:p.body||'',tag:p.tag||'hitorigoto',filtered:!!p.filtered,audience:(['followers','friends'].includes(p.audience)?p.audience:''),media:await cloudHydrateMedia(p.media),
+      ts:new Date(p.created_at).getTime(),likes:likesByPost.get(p.id)||0,replies:rep.length,liked:myPostLikes.has(p.id),
+      req:isPostRequested(p.id),rep,arch:!!p.archived,cloud:true};
+    remotePosts.push(lp); if(S.users[lp.u]) S.users[lp.u].posts=(S.users[lp.u].posts||0)+1;
+  }
+  await attachMediaLists('post', remotePosts, p=>p.id);
+  await attachMediaLists('reply', remotePosts.flatMap(p=>p.rep||[]), r=>r.id);
+  const remoteIds=new Set(remotePosts.map(p=>p.id));
+  const localOutbox=S.posts.filter(p=>(p.pending||p.failed) && !remoteIds.has(p.id));
+  S.posts=[...localOutbox,...remotePosts].sort((a,b)=>b.ts-a.ts);
+  CLOUD.feedDirty=false;
+  CLOUD.postsInitialLoading=false;
+  CLOUD.homeWarmShown=false;          /* the server snapshot has replaced the device one */
+  CLOUD.newPostRows=[];
+  scheduleHomeWarmCacheSave();
+}
+
+/* ---- dm ---- */
+async function cloudFetchDmRows(){
+  const sb=CLOUD.client, me=CLOUD.userId;
+  const [chats,states]=await Promise.all([
+    cloudRows(sb.from('direct_chats').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('updated_at',{ascending:false})),
+    cloudRows(sb.from('direct_chat_state').select('*').eq('user_id',me))
+  ]);
+  return {chats,states};
+}
+async function cloudApplyDmRows({chats,states},loadProfiles){
+  const me=CLOUD.userId;
+  const peerOf=c=>c.user_a===me?c.user_b:c.user_a;
+  await loadProfiles(chats.map(peerOf));
+  const previousCloudPeers=new Set(S.chats.filter(c=>c.cloud).map(c=>c.u));
+  const previousDmMedia=new Map();
+  const previousChatsById=new Map(S.chats.map(c=>[String(c.id),c]));
+  S.chats.forEach(c=>(c.msgs||[]).forEach(m=>{
+    if(m?.id && m?.media?.src) previousDmMedia.set(String(m.id),m.media);
+  }));
+
+  CLOUD.chatIdsSig=cloudChatIdsSig(chats);
+  const localChatOutbox=new Map(
+    S.chats.map(c=>[String(c.id),(c.msgs||[]).filter(m=>m.pending||m.failed)])
+  );
+  const blockedChatPeers=new Set();
+  const visibleChats=chats.filter(c=>{
+    const key=localKey(peerOf(c));
+    const visible=!S.blocked.includes(key) && !!S.users[key];
+    if(!visible) blockedChatPeers.add(key);
+    return visible;
+  });
+  const chatIds=visibleChats.map(c=>c.id), stMap=new Map(states.map(x=>[x.chat_id,x]));
+
+  /* v5.0: only the newest page of each conversation is fetched during sync.
+     Older pages are requested only when that thread is scrolled toward the top. */
+  const latestDmPages=await cloudFetchLatestDmPages(chatIds);
+
+  Object.values(S.users).forEach(u=>{ u.talks=0; });
+  const cloudChats=visibleChats.map(c=>{
+    const key=localKey(peerOf(c)), st=stMap.get(c.id);
+    const prev=previousChatsById.get(String(c.id));
+    const rows=latestDmPages.get(String(c.id))||[];
+    const latestMs=rows.map(row=>cloudMessageFromRow(row,me,previousDmMedia.get(String(row.id))));
+    const latestIds=new Set(latestMs.map(m=>String(m.id)));
+
+    /* Pages explicitly loaded by upward scrolling stay resident for this session.
+       A periodic latest-page refresh must not throw that history away. */
+    const retainedOlder=prev?._dmHistoryExpanded
+      ? (prev.msgs||[]).filter(m=>
+          !m.pending&&!m.failed&&!latestIds.has(String(m.id)) &&
+          (!latestMs.length || (m.ts||0)<latestMs[0].ts)
+        )
+      : [];
+
+    const localMs=(localChatOutbox.get(String(c.id))||[]).filter(m=>!latestIds.has(String(m.id)));
+    const dedup=new Map();
+    [...retainedOlder,...latestMs,...localMs].forEach(m=>dedup.set(String(m.id),m));
+    const ms=[...dedup.values()].sort((a,b)=>a.ts-b.ts);
+    const seen=st?.last_read_at?new Date(st.last_read_at).getTime():0;
+    const loadedUnread=ms.filter(m=>!m.me&&!m.sys&&m.ts>seen).length;
+    const unread=prev && !prev._dmHistoryExpanded ? Math.max(prev.unread||0,loadedUnread) : loadedUnread;
+    if(S.users[key]) S.users[key].talks=(S.users[key].talks||0)+1;
+    return {
+      id:c.id,u:key,unread,
+      ts:Math.max(new Date(c.updated_at||c.created_at).getTime(),...(ms.map(m=>m.ts||0))),
+      msgs:ms,pin:!!st?.pinned,hidden:!!st?.hidden,cloud:true,
+      _dmHistoryExpanded:!!prev?._dmHistoryExpanded,
+      _dmHasMore:prev?._dmHistoryExpanded ? prev._dmHasMore : rows.length===DM_PAGE_SIZE,
+      _dmLoadingOlder:false
+    };
+  });
+  await attachMediaLists('message', cloudChats.flatMap(c=>c.msgs||[]), m=>m.id);
+  S.chats=cloudChats;
+  scheduleDmWarmCacheSave();
+
+  /* If a chat was deleted by either participant, this device must also forget
+     old 「申請済み」 markers so the relationship really returns to "from scratch". */
+  const currentCloudPeers=new Set(cloudChats.map(c=>c.u));
+  for(const uid of previousCloudPeers){
+    if(!currentCloudPeers.has(uid) && !blockedChatPeers.has(uid)) clearRequestedForUser(uid);
+  }
+  S.posts.forEach(p=>{
+    p.req=isPostRequested(p.id) && !!S.chats.find(c=>c.u===p.u);
+  });
+}
+
+/* ---- notes ---- */
+function cloudFetchNoteRows(){
+  return cloudRows(CLOUD.client.from('notifications').select('*').eq('recipient_id',CLOUD.userId)
+    .order('created_at',{ascending:false}).limit(100));
+}
+/* v14.34: the posts my notifications point at, when this device does not have them
+   (older than Home's window): the row shows their text, and tapping opens them.
+   This replaces fetching the parents of my newest 300 replies on every full reload.
+   They are profileOnly, so they never enter Home. A post the server does not give
+   (deleted, no longer visible) is not asked for again in this session. */
+async function cloudLoadNotePosts(rows){
+  const ids=[...new Set((rows||[]).map(n=>n.post_id)
+    .filter(id=>id && cloudRtIsUuid(id) && !CLOUD.notePostMissing.has(String(id)) && !S.posts.some(p=>p.id===id)))];
+  if(!ids.length) return;
+  const got=await cloudRowsIn(c=>CLOUD.client.from('posts').select('*').in('id',c),ids);
+  const back=new Set(got.map(r=>String(r.id)));
+  ids.forEach(id=>{ if(!back.has(String(id))) CLOUD.notePostMissing.add(String(id)); });
+  const added=await cloudAddPostRows(got);
+  added.forEach(p=>{ p.profileOnly=true; });
+}
+
+/* ---- counts (background "everything") ---- */
+function cloudHomeTop(){
+  return S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed)
+    .reduce((a,p)=>Math.max(a,p.ts||0),0);
+}
+/* the ids of posts newer than the newest one on Home (for 「新しい投稿 n件」) */
+function cloudNewerPostIds(homeTop){
+  return homeTop
+    ? cloudRows(CLOUD.client.from('posts').select('id,author_id,archived').gt('created_at',new Date(homeTop+1).toISOString())
+        .order('created_at',{ascending:false}).limit(50))
+    : Promise.resolve([]);
+}
+async function cloudCheckNewPosts(){
+  CLOUD.newPostRows=await cloudNewerPostIds(cloudHomeTop());
+  paintNewPostsButton();
+}
+/* unblocked: that person's posts in Home's time window come back, at their place in time */
+async function cloudFetchPostsByAuthor(uid){
+  const cid=cloudKey(uid); if(!cid || !cloudUserKeyIsReal(uid)) return [];
+  const home=S.posts.filter(p=>p.cloud && !p.profileOnly);
+  const oldest=home.reduce((m,p)=>Math.min(m,p.ts||Infinity),Infinity);
+  let q=CLOUD.client.from('posts').select('*').eq('author_id',cid).order('created_at',{ascending:false}).limit(60);
+  if(Number.isFinite(oldest)) q=q.gte('created_at',new Date(oldest).toISOString());
+  const known=new Set(home.map(p=>p.id));
+  return cloudAddPostRows((await cloudRows(q)).filter(r=>!known.has(r.id)));
+}
+
+/* the one entry point: run the parts asked for (see SYNC PARTS above) */
+async function cloudSync(parts,opts={}){
   if(!CLOUD.enabled) return;
-  if(CLOUD.reloading){ CLOUD.reloadAgain=true; if(applyPosts) CLOUD.reloadAgainApplyPosts=true; return; }
+  if(CLOUD.reloading){
+    /* one more run afterwards, with everything asked for meanwhile; the caller waits for it */
+    CLOUD.syncAgain=cloudSyncMerge(CLOUD.syncAgain,parts);
+    return new Promise(res=>CLOUD.syncWaiters.push(res));
+  }
+  const P=cloudSyncMerge(null,parts);
+  if(!Object.keys(P).length) return;
   CLOUD.reloading=true;
-  const beforeSig=initial ? '' : cloudViewSignature();
+  const beforeSig=cloudViewSignature();
+  let relChanged=false;
   try{
     const sb=CLOUD.client, me=CLOUD.userId;
-    const previousCloudPeers=new Set(S.chats.filter(c=>c.cloud).map(c=>c.u));
-    let posts,favOut,blocks=[],mutes=[],chats=[],states=[],notes=[],followsOut=[],followsIn=[];
+    const loadProfiles=cloudProfileLoader();
     /* With a device snapshot already on screen there is nothing to paint early. */
-    const prioritizeHome=!!(earlyPaint&&!initial&&S.tab==='home'&&!CLOUD.homeWarmShown);
-    /* v14.9: neither profiles nor follows are fetched whole any more. Follows: only
-       the rows that involve me; profiles: by id, further down (cloudFetchProfileRows). */
-    const followQueries=()=>[
-      cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('follower_id',me)),
-      cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').eq('followee_id',me))
-    ];
-    if(prioritizeHome){
-      /* Do not let DM metadata/notifications compete with the first visible home screen. */
-      [posts,favOut,blocks,mutes,followsOut,followsIn]=await Promise.all([
-        cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
-        cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-        cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
-        cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
-        ...followQueries()
-      ]);
-    }else{
-      [posts,favOut,blocks,mutes,chats,states,notes,followsOut,followsIn]=await Promise.all([
-        cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)),
-        cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
-        cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
-        cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
-        cloudRows(sb.from('direct_chats').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('updated_at',{ascending:false})),
-        cloudRows(sb.from('direct_chat_state').select('*').eq('user_id',me)),
-        cloudRows(sb.from('notifications').select('*').eq('recipient_id',me).order('created_at',{ascending:false}).limit(100)),
-        ...followQueries()
-      ]);
-    }
-    const follows=[...followsOut,...followsIn];
-    CLOUD.relSig=cloudRelSig(favOut,blocks,mutes,follows);
-
-    const serverBlocked=[...new Set(blocks.map(x=>localKey(x.blocked_id)).filter(x=>x&&x!=='me'))];
-    const blockListChanged=serverBlocked.slice().sort().join(',')!==S.blocked.slice().sort().join(',');
-    const blockedSet=new Set(serverBlocked);
-    const serverMuted=[...new Set(mutes.map(x=>localKey(x.muted_id)).filter(x=>x&&x!=='me'&&!blockedSet.has(x)))];
-    const muteListChanged=serverMuted.slice().sort().join(',')!==S.muted.slice().sort().join(',');
-    S.blocked=serverBlocked;
-    S.muted=serverMuted;
-    if(blockListChanged || muteListChanged) savePrefs();
-
+    const prioritizeHome=!!(P.home && opts.earlyPaint && S.tab==='home' && !CLOUD.homeWarmShown);
     /* Cloud接続時はローカル専用BOT/DEMOユーザーも除外する。 */
     Object.keys(S.users).forEach(id=>{ if(id!=='me' && (S.users[id]?.demo || S.users[id]?.bot)) delete S.users[id]; });
-    /* the per-person counters are rebuilt from this snapshot below */
-    Object.values(S.users).forEach(u=>{ u.posts=0; u.replies=0; u.talks=0; });
 
-    /* v14.9: profiles of the people this snapshot shows, fetched by id. People known
-       from earlier (an opened profile, a follow list) stay in S.users without being
-       fetched again; only someone asked for here and not returned (a deleted account)
-       is dropped. People I blocked keep what we knew about them, as before. */
-    const askedProfiles=new Set(), gotProfiles=new Set();
-    const loadProfiles=async cloudIds=>{
-      const want=[...new Set(cloudIds.filter(id=>id && !askedProfiles.has(id)))];
-      want.forEach(id=>askedProfiles.add(id));
-      for(const row of await cloudFetchProfileRows(want)){ gotProfiles.add(row.id); cloudApplyProfileRow(row); }
-      for(const id of askedProfiles){
-        if(gotProfiles.has(id) || id===me) continue;
-        const key=localKey(id);
-        if(blockedSet.has(key)) continue;
-        delete S.users[key]; CLOUD.remoteUserIds.delete(key);
-      }
-    };
-    const outSet=new Set(favOut.map(x=>x.target_id));
-    const applyRelations=()=>{
-      Object.values(S.users).forEach(u=>{ const id=cloudKey(u.id); if(!id) return; u.fav=outSet.has(id); u.favMe=false; });   /* v14.30: who favourited me is never sent; see cloudCheckDmPeer */
-      applyFollowRows(follows);
-    };
-    const peerOf=c=>c.user_a===me?c.user_b:c.user_a;
-    const prevRel=new Map(Object.values(S.users).map(u=>[u.id,(u.following?1:0)+(u.followsMe?2:0)]));
-    await loadProfiles([
-      me,
-      ...posts.map(p=>p.author_id),
-      ...favOut.map(x=>x.target_id),
-      ...blocks.map(x=>x.blocked_id), ...mutes.map(x=>x.muted_id),
-      ...follows.flatMap(r=>[r.follower_id,r.followee_id]),
-      ...chats.map(peerOf), ...notes.map(n=>n.actor_id)
+    /* everything that does not wait for another part is asked for at once;
+       on the home-first path, DM and 通知 wait until Home is painted */
+    let [relRows,posts,dmRows,noteRows]=await Promise.all([
+      P.rel ? cloudFetchRelRows() : null,
+      P.home ? cloudRows(sb.from('posts').select('*').order('created_at',{ascending:false}).limit(250)) : null,
+      P.dm && !prioritizeHome ? cloudFetchDmRows() : null,
+      P.notes && !prioritizeHome ? cloudFetchNoteRows() : null
     ]);
-    applyRelations();
-    /* someone I follow followed me back (now friends), or I started following on another device:
-       pick up their restricted posts in the background */
-    if(!initial){
-      const gained=Object.values(S.users).filter(u=>u.id!=='me' && u.following &&
-        (!((prevRel.get(u.id)||0)&1) || (u.followsMe && !((prevRel.get(u.id)||0)&2)))).map(u=>u.id);
-      gained.forEach(uid=>cloudFetchRestrictedFromFollowing(uid).then(prependFeedPosts).catch(e=>cloudErr('restricted posts',e)));
-    }
-
-    if(prioritizeHome){
-      try{ await cloudPaintPriorityHome(sb,me,posts); }
-      catch(e){ console.warn('[iroha cloud] priority home paint',e); }
-      /* Visible posts/media have now had first claim on network/decoder time. */
-      [chats,states,notes]=await Promise.all([
-        cloudRows(sb.from('direct_chats').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('updated_at',{ascending:false})),
-        cloudRows(sb.from('direct_chat_state').select('*').eq('user_id',me)),
-        cloudRows(sb.from('notifications').select('*').eq('recipient_id',me).order('created_at',{ascending:false}).limit(100))
-      ]);
-    }
-
-    const postIds=posts.map(p=>p.id);
-    const [postLikes,replies]=postIds.length?await Promise.all([
-      cloudRows(sb.from('post_likes').select('*').in('post_id',postIds)),
-      cloudRows(sb.from('replies').select('*').in('post_id',postIds).order('created_at',{ascending:true}))
-    ]):[[],[]];
-    const likesByPost=new Map(), myPostLikes=new Set();
-    postLikes.forEach(x=>{ likesByPost.set(x.post_id,(likesByPost.get(x.post_id)||0)+1); if(x.user_id===me) myPostLikes.add(x.post_id); });
-    /* a reply of mine may live on a post beyond the timeline window;
-       fetch those parents so the profile's 返信 tab is never short */
-    const mineReplies=await cloudRows(
-      sb.from('replies').select('post_id').eq('author_id',me).limit(300));
-    const seen=new Set(postIds);
-    const missing=[...new Set(mineReplies.map(x=>x.post_id).filter(id=>id&&!seen.has(id)))];
-    let extra=[], extraReps=[];
-    if(missing.length){
-      extra=await cloudRows(sb.from('posts').select('*').in('id',missing));
-      const extraIds=extra.map(x=>x.id);
-      if(extraIds.length){
-        extraReps=await cloudRows(sb.from('replies').select('*').in('post_id',extraIds).order('created_at',{ascending:true}));
+    if(relRows) relChanged=await cloudApplyRelRows(relRows,loadProfiles);
+    if(posts){
+      await loadProfiles(posts.map(p=>p.author_id));
+      if(prioritizeHome){
+        try{ await cloudPaintPriorityHome(sb,me,posts); }
+        catch(e){ console.warn('[iroha cloud] priority home paint',e); }
+        /* Visible posts/media have now had first claim on network/decoder time. */
+        [dmRows,noteRows]=await Promise.all([
+          P.dm ? cloudFetchDmRows() : null,
+          P.notes ? cloudFetchNoteRows() : null
+        ]);
+      }
+      await cloudApplyHomeRows(posts,loadProfiles);
+      if(opts.earlyPaint){
+        /* Home should become useful before a large DM history finishes downloading. */
+        cloudRefreshUI(true);
+        await new Promise(resolve=>requestAnimationFrame(()=>resolve()));
       }
     }
-    /* v14.32: likes of every reply here, the parents' replies above included
-       (they were left at 0), 100 ids a request; a like I am still sending is kept */
-    const replyLike=cloudReplyLikeIndex(await cloudReplyLikeRows([...replies,...extraReps].map(r=>r.id)));
-    /* v14.9: people who only appear further in (repliers, @-mentions, the parents
-       above, and — on the home-first path — DM peers and notification actors) */
-    await loadProfiles([
-      ...replies.flatMap(r=>[r.author_id,r.reply_to]),
-      ...extraReps.flatMap(r=>[r.author_id,r.reply_to]),
-      ...extra.map(p=>p.author_id),
-      ...chats.map(peerOf), ...notes.map(n=>n.actor_id)
-    ]);
-    applyRelations();
-
-    const repsByPost=new Map();
-    for(const r of replies){
-      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
-        media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
-        ...replyLike(r.id),cloud:true};
-      if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
-      if(S.users[rr.u]) S.users[rr.u].replies=(S.users[rr.u].replies||0)+1;
+    if(dmRows) await cloudApplyDmRows(dmRows,loadProfiles);
+    if(noteRows){
+      await loadProfiles(noteRows.map(n=>n.actor_id));
+      /* v14.11: the same builder as the 通知 tab's own refresh */
+      await cloudApplyNotificationRows(noteRows);
     }
-    for(const r of extraReps){
-      const rr={id:r.id,u:localKey(r.author_id),t:r.body||'',to:r.reply_to?localKey(r.reply_to):null,pr:r.parent_reply_id||null,
-        media:await cloudHydrateMedia(r.media),ts:new Date(r.created_at).getTime(),
-        ...replyLike(r.id),cloud:true};
-      if(!repsByPost.has(r.post_id)) repsByPost.set(r.post_id,[]); repsByPost.get(r.post_id).push(rr);
-    }
-    if(extra.length) posts=posts.concat(extra);
-
-    const remotePosts=[];
-    for(const p of posts){
-      const rep=repsByPost.get(p.id)||[];
-      const lp={id:p.id,u:localKey(p.author_id),t:p.body||'',tag:p.tag||'hitorigoto',filtered:!!p.filtered,audience:(['followers','friends'].includes(p.audience)?p.audience:''),media:await cloudHydrateMedia(p.media),
-        ts:new Date(p.created_at).getTime(),likes:likesByPost.get(p.id)||0,replies:rep.length,liked:myPostLikes.has(p.id),
-        req:isPostRequested(p.id),rep,arch:!!p.archived,cloud:true};
-      remotePosts.push(lp); if(S.users[lp.u]) S.users[lp.u].posts=(S.users[lp.u].posts||0)+1;
-    }
-    /* Home timeline is X-like: background sync may learn that the server changed,
-       but the visible post snapshot only changes on initial load or manual refresh. */
-    if(initial || applyPosts){
-    await attachMediaLists('post', remotePosts, p=>p.id);
-    await attachMediaLists('reply', remotePosts.flatMap(p=>p.rep||[]), r=>r.id);
-
-      const remoteIds=new Set(remotePosts.map(p=>p.id));
-      const localOutbox=S.posts.filter(p=>(p.pending||p.failed) && !remoteIds.has(p.id));
-      S.posts=[...localOutbox,...remotePosts].sort((a,b)=>b.ts-a.ts);
-      CLOUD.feedDirty=false;
-      CLOUD.postsInitialLoading=false;
-      CLOUD.homeWarmShown=false;          /* the server snapshot has replaced the device one */
-      CLOUD.newPostRows=[];
-      scheduleHomeWarmCacheSave();
-    }else{
-      const currentIds=new Set(S.posts.filter(p=>p.cloud).map(p=>p.id));
-      const remoteIds=new Set(remotePosts.map(p=>p.id));
-      if(currentIds.size!==remoteIds.size || [...remoteIds].some(id=>!currentIds.has(id))) CLOUD.feedDirty=true;
+    if(P.counts){
+      /* instead of a new Home snapshot: the numbers of what Home shows, and the
+         「新しい投稿 n件」 button (Home itself is not swapped) */
+      await Promise.all([cloudRefreshVisibleCounts(), cloudCheckNewPosts()]);
     }
 
-    if(earlyPaint && !initial){
-      /* Home should become useful before a large DM history finishes downloading. */
-      cloudRefreshUI(true);
-      await new Promise(resolve=>requestAnimationFrame(()=>resolve()));
-    }
-
-    const previousDmMedia=new Map();
-    const previousChatsById=new Map(S.chats.map(c=>[String(c.id),c]));
-    S.chats.forEach(c=>(c.msgs||[]).forEach(m=>{
-      if(m?.id && m?.media?.src) previousDmMedia.set(String(m.id),m.media);
-    }));
-
-    CLOUD.chatIdsSig=cloudChatIdsSig(chats);
-    const localChatOutbox=new Map(
-      S.chats.map(c=>[String(c.id),(c.msgs||[]).filter(m=>m.pending||m.failed)])
-    );
-    const blockedChatPeers=new Set();
-    const visibleChats=chats.filter(c=>{
-      const other=c.user_a===me?c.user_b:c.user_a, key=localKey(other);
-      const visible=!S.blocked.includes(key) && !!S.users[key];
-      if(!visible) blockedChatPeers.add(key);
-      return visible;
-    });
-    const chatIds=visibleChats.map(c=>c.id), stMap=new Map(states.map(x=>[x.chat_id,x]));
-
-    /* v5.0: only the newest page of each conversation is fetched during sync.
-       Older pages are requested only when that thread is scrolled toward the top. */
-    const latestDmPages=await cloudFetchLatestDmPages(chatIds);
-
-    const cloudChats=visibleChats.map(c=>{
-      const other=c.user_a===me?c.user_b:c.user_a, key=localKey(other), st=stMap.get(c.id);
-      const prev=previousChatsById.get(String(c.id));
-      const rows=latestDmPages.get(String(c.id))||[];
-      const latestMs=rows.map(row=>cloudMessageFromRow(row,me,previousDmMedia.get(String(row.id))));
-      const latestIds=new Set(latestMs.map(m=>String(m.id)));
-
-      /* Pages explicitly loaded by upward scrolling stay resident for this session.
-         A periodic latest-page refresh must not throw that history away. */
-      const retainedOlder=prev?._dmHistoryExpanded
-        ? (prev.msgs||[]).filter(m=>
-            !m.pending&&!m.failed&&!latestIds.has(String(m.id)) &&
-            (!latestMs.length || (m.ts||0)<latestMs[0].ts)
-          )
-        : [];
-
-      const localMs=(localChatOutbox.get(String(c.id))||[]).filter(m=>!latestIds.has(String(m.id)));
-      const dedup=new Map();
-      [...retainedOlder,...latestMs,...localMs].forEach(m=>dedup.set(String(m.id),m));
-      const ms=[...dedup.values()].sort((a,b)=>a.ts-b.ts);
-      const seen=st?.last_read_at?new Date(st.last_read_at).getTime():0;
-      const loadedUnread=ms.filter(m=>!m.me&&!m.sys&&m.ts>seen).length;
-      const unread=prev && !prev._dmHistoryExpanded ? Math.max(prev.unread||0,loadedUnread) : loadedUnread;
-      if(S.users[key]) S.users[key].talks=(S.users[key].talks||0)+1;
-      return {
-        id:c.id,u:key,unread,
-        ts:Math.max(new Date(c.updated_at||c.created_at).getTime(),...(ms.map(m=>m.ts||0))),
-        msgs:ms,pin:!!st?.pinned,hidden:!!st?.hidden,cloud:true,
-        _dmHistoryExpanded:!!prev?._dmHistoryExpanded,
-        _dmHasMore:prev?._dmHistoryExpanded ? prev._dmHasMore : rows.length===DM_PAGE_SIZE,
-        _dmLoadingOlder:false
-      };
-    });
-    await attachMediaLists('message', cloudChats.flatMap(c=>c.msgs||[]), m=>m.id);
-    S.chats=cloudChats;
-    scheduleDmWarmCacheSave();
-
-    /* If a chat was deleted by either participant, this device must also forget
-       old 「申請済み」 markers so the relationship really returns to "from scratch". */
-    const currentCloudPeers=new Set(cloudChats.map(c=>c.u));
-    for(const uid of previousCloudPeers){
-      if(!currentCloudPeers.has(uid) && !blockedChatPeers.has(uid)) clearRequestedForUser(uid);
-    }
-    S.posts.forEach(p=>{
-      p.req=isPostRequested(p.id) && !!S.chats.find(c=>c.u===p.u);
-    });
-
-    /* v14.11: the same builder as the 通知 tab's own refresh (checks that the
-       likes / replies behind the notifications still exist) */
-    await cloudApplyNotificationRows(notes);
     const hiddenCachedPosts=S.posts.some(p=>p.cloud && p.u!=='me' && !S.users[p.u]);
-    if(!initial && beforeSig!==cloudViewSignature()) cloudRefreshUI(applyPosts || blockListChanged || muteListChanged || hiddenCachedPosts);
-    /* Background reloads (Realtime / 30 s poll / push) keep the Home snapshot as is,
-       but an open post-detail screen fetches its own replies again. */
-    $$('.screen[data-post]').forEach(sc=>sc._syncReplies?.());
+    if(beforeSig!==cloudViewSignature()) cloudRefreshUI(!!P.home || relChanged || hiddenCachedPosts);
+    /* a background "everything" sync: an open post-detail screen fetches its replies again */
+    if(P.counts) $$('.screen[data-post]').forEach(sc=>sc._syncReplies?.());
     /* v14.11: listen to the messages of exactly the chats this snapshot has */
     cloudSyncDmChannel();
     cloudSweepPostChannels();
   }catch(e){ cloudErr('reload',e); }
   finally{
     CLOUD.reloading=false;
-    /* Realtime changes that arrived meanwhile: this reload's snapshot may predate them */
+    /* Realtime changes that arrived meanwhile: this sync's snapshot may predate them */
     cloudRtFlush();
-    if(CLOUD.reloadAgain){
-      const nextApplyPosts=CLOUD.reloadAgainApplyPosts;
-      CLOUD.reloadAgain=false; CLOUD.reloadAgainApplyPosts=false;
-      cloudReloadAll(false,nextApplyPosts);
+    auditAfter('読み込み（'+Object.keys(P).join('・')+'）');   /* v14.31: only when the sync check's auto switch is on */
+    if(CLOUD.syncAgain){
+      const next=CLOUD.syncAgain, waiters=CLOUD.syncWaiters.splice(0);
+      CLOUD.syncAgain=null;
+      cloudSync(next).finally(()=>waiters.forEach(res=>res()));
     }
-    auditAfter('全体の読み込み');   /* v14.31: only when the sync check's auto switch is on */
   }
 }
 function cloudRefreshUI(refreshFeed=true){
@@ -5374,10 +5456,12 @@ function cloudRefreshUI(refreshFeed=true){
   });
   scheduleDmWarmCacheSave();
 }
-function cloudScheduleReload(){
+/* v14.34: the parts asked for within 260 ms run as one sync */
+function cloudScheduleSync(parts){
+  CLOUD.syncPending=cloudSyncMerge(CLOUD.syncPending,parts);
   clearTimeout(CLOUD.reloadTimer);
   /* Realtime keeps DMs/notifications/profile state live, but does not inject new posts into Home. */
-  CLOUD.reloadTimer=setTimeout(()=>cloudReloadAll(false,false),260);
+  CLOUD.reloadTimer=setTimeout(()=>{ const p=CLOUD.syncPending; CLOUD.syncPending=null; cloudSync(p); },260);
 }
 /* One notification row → the item shown in the 通知 tab ({list:'like'|'reply', item}),
    or null for a kind this build does not show. The caller checks block/unknown actor.
@@ -5493,6 +5577,8 @@ async function cloudApplyNotificationRows(rows){
   const missing=rows.map(n=>n.actor_id).filter(id=>id && !S.users[localKey(id)]);
   if(missing.length){ for(const row of await cloudFetchProfileRows(missing)) cloudApplyProfileRow(row); }
   await cloudVerifyNoteTargets(rows);
+  /* v14.34: posts older than Home's window, so the row has its text and opens */
+  try{ await cloudLoadNotePosts(rows); }catch(e){ console.warn('[iroha cloud] note posts',e); }
   CLOUD.noteRowIds=rows.map(n=>String(n.id));
   S.notes={like:[],reply:[]};
   for(const n of rows){
@@ -5525,9 +5611,9 @@ async function cloudRefreshNotes(){
    - 通知: the ids of my newest 100 (1 request). Different → cloudRefreshNotes
    - DM: my chat ids, my chat states (1 + 1) and messages newer than the newest
      one held here (1 per 100 chats). Read / pin / hide states are applied in
-     place; a new or gone chat or an unknown message runs one full reload
+     place; a new or gone chat or an unknown message runs the DM sync (v14.34)
    - relations: favorites / blocks / mutes / follows, my rows only (6 small
-     requests). They change rarely; any change runs one full reload
+     requests). They change rarely; any change runs the relations sync (v14.34)
    - Home: the ids of posts newer than the newest one shown (1). Only counted
      (CLOUD.newPostCount); Home itself is not changed here
    - the post cards on screen (24 at most): which still exist, their likes and
@@ -5535,8 +5621,7 @@ async function cloudRefreshNotes(){
      dropped everywhere (cloudMarkReplyGone), posts with new replies fetch them
      (3 posts at most per check)
    - an open post detail fetches its own replies and likes, as before
-   A full reload still runs at launch, on pull-to-refresh, after Realtime
-   reconnects, and when the app comes back after 5 minutes or more away.
+   v14.34: what runs when is listed under SYNC PARTS (cloudSync).
    ========================================================= */
 const POLL_MS=30000, POLL_MS_LIVE=60000, LONG_AWAY_MS=5*60*1000;
 const POLL_POST_MAX=24, POLL_REFETCH_MAX=3;
@@ -5648,8 +5733,7 @@ async function cloudPollDiff(){
       knownMsg.add(String(m.id));
       if(!m.sys && (m.ts||0)>newestMsg) newestMsg=m.ts;
     }));
-    const homeTop=S.posts.filter(p=>p.cloud && !p.profileOnly && !p.pending && !p.failed)
-      .reduce((a,p)=>Math.max(a,p.ts||0),0);
+    const homeTop=cloudHomeTop();
     const postIds=cloudVisiblePostIds();
 
     const [noteRows,chatRows,stateRows,msgRows,newPosts,favOut,blocks,mutes,followsOut,followsIn,
@@ -5661,8 +5745,7 @@ async function cloudPollDiff(){
       Promise.all(chatChunks.map(ids=>cloudRows(sb.from('messages').select('id').in('chat_id',ids)
         .gt('created_at',new Date(newestMsg).toISOString())
         .order('created_at',{ascending:false}).limit(50)))).then(a=>a.flat()),
-      homeTop ? cloudRows(sb.from('posts').select('id,author_id,archived').gt('created_at',new Date(homeTop+1).toISOString())
-        .order('created_at',{ascending:false}).limit(50)) : none,
+      cloudNewerPostIds(homeTop),
       cloudRows(sb.from('favorites').select('target_id').eq('owner_id',me)),
       cloudRows(sb.from('user_blocks').select('blocked_id').eq('blocker_id',me)),
       cloudRows(sb.from('user_mutes').select('muted_id').eq('owner_id',me)),
@@ -5675,11 +5758,11 @@ async function cloudPollDiff(){
     /* a full reload started meanwhile: its snapshot wins */
     if(CLOUD.reloading) return;
 
-    /* changes this check cannot apply in place → one full reload (below) */
-    let needFull=false;
-    if(cloudRelSig(favOut,blocks,mutes,[...followsOut,...followsIn])!==CLOUD.relSig){ needFull=true; cloudRtLog('check','relations changed'); }
-    if(cloudChatIdsSig(chatRows)!==CLOUD.chatIdsSig){ needFull=true; cloudRtLog('check','chats changed'); }
-    if(msgRows.some(m=>!knownMsg.has(String(m.id)))){ needFull=true; cloudRtLog('check','new messages'); }
+    /* changes this check cannot apply in place → the sync of that part only (below, v14.34) */
+    let needRel=false, needDm=false;
+    if(cloudRelSig(favOut,blocks,mutes,[...followsOut,...followsIn])!==CLOUD.relSig){ needRel=true; cloudRtLog('check','relations changed'); }
+    if(cloudChatIdsSig(chatRows)!==CLOUD.chatIdsSig){ needDm=true; cloudRtLog('check','chats changed'); }
+    if(msgRows.some(m=>!knownMsg.has(String(m.id)))){ needDm=true; cloudRtLog('check','new messages'); }
 
     /* Home: the 「新しい投稿 n件」 button (shown only; tapping it fetches them) */
     CLOUD.newPostRows=newPosts;
@@ -5709,15 +5792,16 @@ async function cloudPollDiff(){
       }
     }
 
-    if(!needFull){
-      /* 通知 */
+    {
+      /* 通知 (v14.34: always here; the partial syncs below do not bring them) */
       const local=new Set(CLOUD.noteRowIds.slice(0,100));
       if(noteRows.length!==local.size || noteRows.some(n=>!local.has(String(n.id)))){
         cloudRtLog('check','notifications changed');
         await cloudRefreshNotes();
       }
-      /* DM states changed on another device (read / pin / hide) */
+      /* DM states changed on another device (read / pin / hide); a DM sync below brings them anyway */
       let chatsChanged=false;
+      if(!needDm)
       for(const st of stateRows){
         const c=myChats.find(x=>String(x.id)===String(st.chat_id)); if(!c) continue;
         const pin=!!st.pinned, hidden=!!st.hidden;
@@ -5735,7 +5819,7 @@ async function cloudPollDiff(){
     cloudRepaintSharedViews();
     /* an open post detail fetches its own replies and likes */
     $$('.screen[data-post]').forEach(sc=>sc._syncReplies?.());
-    if(needFull) await cloudReloadAll(false,false);
+    if(needRel || needDm) await cloudSync({rel:needRel,dm:needDm});
   }finally{
     CLOUD.polling=false;
     auditAfter('30秒の確認');   /* v14.31: only when the sync check's auto switch is on */
@@ -5772,7 +5856,7 @@ async function cloudPollDiff(){
 function cloudRtNew(payload){ return payload?.new && Object.keys(payload.new).length ? payload.new : null; }
 function cloudRtOld(payload){ return payload?.old && Object.keys(payload.old).length ? payload.old : null; }
 /* A change arriving during a full reload would be overwritten by that reload's
-   older snapshot: hold it and apply it when the reload ends (cloudReloadAll). */
+   older snapshot: hold it and apply it when the reload ends (cloudSync). */
 function cloudRtApply(fn){
   if(CLOUD.reloading || CLOUD.notesRefreshing){ CLOUD.rtQueue.push(fn); return; }
   Promise.resolve().then(fn).catch(e=>console.warn('[iroha realtime]',e));
@@ -5795,7 +5879,7 @@ function cloudRtSubscribe(ch,main=false){
     cloudRtLog('channel',ch.topic,status);
     if(status==='SUBSCRIBED'){
       if(main) CLOUD.rtLive=true;
-      if(down){ down=false; cloudScheduleReload(); }
+      if(down){ down=false; cloudScheduleSync(SYNC_BG_ALL); }
     }
     else if(status==='CHANNEL_ERROR' || status==='TIMED_OUT' || status==='CLOSED'){
       down=true;
@@ -5819,12 +5903,16 @@ async function cloudRtNotification(payload){
   if(n.recipient_id!==CLOUD.userId) return;
   if(!CLOUD.noteRowIds.includes(String(n.id))) CLOUD.noteRowIds.unshift(String(n.id));
   /* someone followed me: my follow relations changed, which a full reload handles */
-  if(n.kind==='follow' && payload.eventType==='INSERT') cloudScheduleReload();
+  if(n.kind==='follow' && payload.eventType==='INSERT') cloudScheduleSync({rel:true});
   const actor=localKey(n.actor_id);
   if(!S.users[actor] && cloudRtIsUuid(n.actor_id)){
     for(const row of await cloudFetchProfileRows([n.actor_id])) cloudApplyProfileRow(row);
   }
   if(S.blocked.includes(actor) || !S.users[actor]) return;
+  /* v14.34: a post older than Home's window: fetched so the row can open it */
+  if(n.post_id && !S.posts.some(p=>p.id===n.post_id)){
+    try{ await cloudLoadNotePosts([n]); }catch(e){ console.warn('[iroha cloud] note post',e); }
+  }
   /* a new like notification means the like exists (again) */
   if(n.kind==='like' && payload.eventType==='INSERT') CLOUD.goneLikes.delete(noteLikeKey(n.post_id,n.reply_id,actor));
   /* the reply's body for a reply notification, or (v14.27) a like on my reply */
@@ -5849,7 +5937,7 @@ async function cloudRtMessage(payload){
   const row=cloudRtNew(payload); if(!row?.id) return;
   const known=c=>(c.msgs||[]).some(m=>String(m.id)===String(row.id));
   const c=S.chats.find(x=>String(x.id)===String(row.chat_id));
-  if(!c){ cloudScheduleReload(); return; }      /* a chat this device does not have yet */
+  if(!c){ cloudScheduleSync({dm:true}); return; }      /* a chat this device does not have yet */
   if(known(c)) return;                          /* my own send, or already loaded */
   const m=cloudMessageFromRow(row);
   if(row.media) await attachMediaLists('message',[m],x=>x.id);
@@ -5872,11 +5960,11 @@ function cloudRtMessageDeleted(payload){
 function cloudRtChat(payload){
   const row=cloudRtNew(payload);
   if(row){
-    if(!S.chats.some(c=>String(c.id)===String(row.id))) cloudScheduleReload();   /* a new chat */
+    if(!S.chats.some(c=>String(c.id)===String(row.id))) cloudScheduleSync({dm:true});   /* a new chat */
     return;
   }
   const old=cloudRtOld(payload);
-  if(old?.id && S.chats.some(c=>String(c.id)===String(old.id))) cloudScheduleReload();   /* one of mine was deleted */
+  if(old?.id && S.chats.some(c=>String(c.id)===String(old.id))) cloudScheduleSync({dm:true});   /* one of mine was deleted */
 }
 function cloudRtProfile(payload){
   const row=cloudRtNew(payload); if(!row?.id) return;
@@ -9443,7 +9531,7 @@ function appendMsg(th,c,m,animate,i=0){
   </div>`);
 
   if(m.me) holdMenu(row, ()=>{
-    /* cloudReloadAll may replace chat/message JS objects, while this DOM node stays alive. */
+    /* cloudSync may replace chat/message JS objects, while this DOM node stays alive. */
     const liveC=S.chats.find(x=>x.id===c.id)||c;
     const liveM=(liveC.msgs||[]).find(x=>threadMessageKey(x)===key)||m;
     openMessageMenu(liveC,liveM,th);
@@ -10917,7 +11005,9 @@ function pushBlockList(){
           S.blocked=S.blocked.filter(x=>x!==uid); savePrefs();
           haptic(10); paint(); refreshInPlace();
           toast('ブロックを解除しました');
-          if(CLOUD.enabled) void cloudReloadAll(false,true);
+          /* v14.34: relations and DM, then that person's posts back into Home's window */
+          if(CLOUD.enabled) void cloudSync({rel:true,dm:true}).then(()=>cloudFetchPostsByAuthor(uid)).then(prependFeedPosts)
+            .catch(e=>cloudErr('unblock posts',e));
         }
       });
     }));
@@ -13908,7 +13998,11 @@ function openProfileMenu(uid,repaint){
         }
         S.blocked=S.blocked.filter(x=>x!==uid);
         savePrefs(); haptic(10);
-        if(CLOUD.enabled) await cloudReloadAll(false,true);
+        /* v14.34: relations and DM, then that person's posts back into Home's window */
+        if(CLOUD.enabled){
+          await cloudSync({rel:true,dm:true});
+          try{ prependFeedPosts(await cloudFetchPostsByAuthor(uid)); }catch(e){ cloudErr('unblock posts',e); }
+        }
         if(typeof repaint==='function') repaint();
         refreshInPlace(); syncNavBadges();
         toast('ブロックを解除しました');
@@ -13979,7 +14073,7 @@ function confirmBlock(uid){
       });
       refreshInPlace(); syncNavBadges();
       toast(`${u.name}をブロックしました`);
-      if(CLOUD.enabled) void cloudReloadAll(false,true);
+      if(CLOUD.enabled) void cloudSync({rel:true,dm:true});   /* v14.34: Home already hides their posts */
     }
   });
 }
@@ -14016,7 +14110,7 @@ function openChatMenu(cid){
           void cloudDeleteChatForEveryone(deleted).catch(e=>{
             cloudErr('delete chat',e);
             toast('チャットを完全に削除できませんでした');
-            cloudReloadAll(false,false);
+            cloudSync({dm:true});
           });
         }
       }
@@ -14548,7 +14642,7 @@ async function refreshNotes(){
 }
 async function refreshChats(){
   if(CLOUD.enabled){
-    await cloudReloadAll(false,false);
+    await cloudSync({dm:true});   /* v14.34: DM only */
   }else{
     const who=activeDemos();
     if(who.length && Math.random()<0.6){
@@ -14561,8 +14655,8 @@ async function refreshChats(){
 }
 async function refreshMe(){
   if(CLOUD.enabled){
-    await cloudReloadAll(false,false);
-    await cloudRefreshMePosts({force:true});
+    /* v14.34: my profile and follow counts (rel) and my newest posts, nothing else */
+    await Promise.all([cloudSync({rel:true}), cloudRefreshMePosts({force:true})]);
   }
   else quiet(()=>renderMe());
 }
@@ -15161,7 +15255,7 @@ async function boot(){
 
     /* Do not block first paint on the full cloud snapshot. Posts are painted as
        soon as they are ready; the heavier DM history continues afterwards. */
-    CLOUD.initialSyncPromise=cloudReloadAll(false,true,true)
+    CLOUD.initialSyncPromise=cloudSync({rel:true,home:true,dm:true,notes:true},{earlyPaint:true})
       .catch(e=>{
         console.warn('[iroha cloud] initial sync',e);
         CLOUD.postsInitialLoading=false;
@@ -15186,7 +15280,7 @@ async function boot(){
       if(document.hidden){ CLOUD.hiddenAt=Date.now(); return; }
       const away=CLOUD.hiddenAt ? Date.now()-CLOUD.hiddenAt : 0;
       CLOUD.hiddenAt=0;
-      if(away>=LONG_AWAY_MS) cloudReloadAll(false,false);
+      if(away>=LONG_AWAY_MS) cloudSync(SYNC_BG_ALL);   /* v14.34: Home is not swapped; its numbers are */
     });
     
   }else{
