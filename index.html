@@ -1168,6 +1168,17 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   flex:0 0 calc(var(--barB,66px) + 18px);
   pointer-events:none;
 }
+/* v14.29: few messages sit at the bottom, right above the input (LINE style).
+   This spacer takes the free space above them and shrinks to 0 once the list
+   fills the screen; its -4px cancels the flex gap, so a full list looks as before. */
+.thread::before{
+  content:"";
+  display:block;
+  flex:1 1 auto;
+  min-height:0;
+  margin-bottom:-4px;
+  pointer-events:none;
+}
 .thread::-webkit-scrollbar{display:none}
 .msgrow{display:flex; align-items:flex-end; gap:8px; margin-top:8px}
 .msgrow.me{flex-direction:row-reverse}
@@ -3978,7 +3989,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.28';
+const APP_VER='14.29';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -8668,6 +8679,8 @@ function pushThread(cid){
      スクロールしてから次フレームのスライドを始める。 */
   push(s);
   th.scrollTop=th.scrollHeight;
+  /* v14.29: always start on the newest message, also while bar heights and media settle */
+  pinThreadToBottom(th);
 
   /* v5.0: only media close to the viewport is signed/downloaded. */
   wireDmThreadLazyMedia(th,c);
@@ -8685,6 +8698,26 @@ function pushThread(cid){
   },{passive:true});
 }
 
+/* v14.29: a DM opens on its newest message. Bar heights (fitBars) and media
+   sizes can still change during the slide-in, so the list is held at the bottom
+   for a moment (1.2 s), and on media loads for a few seconds, until the user
+   touches the list. */
+function pinThreadToBottom(th){
+  let held=true;
+  const stop=()=>{ held=false; };
+  ['touchstart','pointerdown','wheel'].forEach(t=>th.addEventListener(t,stop,{passive:true,once:true}));
+  const pin=()=>{ if(held && th.isConnected) th.scrollTop=th.scrollHeight; };
+  const t0=performance.now();
+  const tick=()=>{ pin(); if(held && th.isConnected && performance.now()-t0<1200) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  th.addEventListener('load',pin,true);              /* images (load does not bubble: capture) */
+  th.addEventListener('loadedmetadata',pin,true);    /* videos */
+  setTimeout(()=>{
+    held=false;
+    th.removeEventListener('load',pin,true);
+    th.removeEventListener('loadedmetadata',pin,true);
+  },5000);
+}
 function threadMessageKey(m,i=0){
   return String(m?.id || `local:${m?.ts||0}:${i}`);
 }
@@ -14481,9 +14514,7 @@ function openFirstSetup(prefill={}){
      viewport (what is visible above the keyboard). Top bars stay put and bottom bars
      sit on the keyboard. While it is open the safe-area gap under bottom bars is
      dropped (the keyboard covers the home indicator), the tab bar is hidden and the
-     night skies keep their full height. (DM is in 'bar' mode since v14.28, so the
-     DM part of the 'fit' code below — keeping a focused thread at the bottom — no
-     longer runs; DM scrolls to the newest message in the 'bar' branch instead.)
+     night skies keep their full height.
    ========================================================= */
 const KB={open:false, mode:'', raf:0, stickUntil:0, bar:null};
 /* the screen whose top bar follows the pan ('bar' mode) */
@@ -14531,26 +14562,15 @@ function kbApply(){
   }
 
   /* fit */
-  const focusScreen=document.activeElement?.closest?.('.screen');
-  const dm=focusScreen?.querySelector('.thread')||null;
-  if(opening){
-    document.documentElement.style.setProperty('--kb-full-h', full+'px');
-    if(dm){
-      /* the newest message must be visible above the input: keep it at the bottom
-         while the keyboard and the input bar settle */
-      KB.stickUntil=performance.now()+700;
-      setTimeout(kbSchedule,180); setTimeout(kbSchedule,420); setTimeout(kbSchedule,720);
-    }
-  }
+  if(opening) document.documentElement.style.setProperty('--kb-full-h', full+'px');
+  /* DM threads open under this screen keep their distance from the bottom */
   const threads=[...app.querySelectorAll('.thread')].map(th=>[th, th.scrollHeight-th.scrollTop-th.clientHeight]);
   app.style.top=Math.max(0,vv.offsetTop)+'px';
   app.style.height=vv.height+'px';
   app.style.bottom='auto';
   document.documentElement.classList.add('kb-open');
-  const stick=performance.now()<KB.stickUntil;
   threads.forEach(([th,d])=>{
-    const keep = (stick && th===dm) ? 0 : Math.max(0,d);
-    th.scrollTop=Math.max(0, th.scrollHeight-th.clientHeight-keep);
+    th.scrollTop=Math.max(0, th.scrollHeight-th.clientHeight-Math.max(0,d));
   });
 }
 function kbSchedule(){ if(!KB.raf) KB.raf=requestAnimationFrame(kbApply); }
