@@ -9185,19 +9185,29 @@ function pushPostDetail(pid){
    gone (deleted, or hidden from me) is shown as a reply to the post.
    ========================================================= */
 function replyIsVisible(r){ return !!r && !S.blocked.includes(r.u) && !!S.users[r.u]; }
+/* each reply once, even if a reload and a send both added it */
+function uniqReplies(list){
+  const seen=new Set();
+  return (list||[]).filter(x=>{ const k=replyKey(x); if(seen.has(k)) return false; seen.add(k); return true; });
+}
 function replyChildren(p,parent){
-  const rep=p?.rep||[];
-  if(parent) return parent.id ? rep.filter(x=>x.pr && x.pr===parent.id) : [];
+  const rep=uniqReplies(p?.rep);
+  if(parent){
+    if(!parent.id) return [];
+    const pid=String(parent.id);
+    return rep.filter(x=>x.pr!=null && String(x.pr)===pid && String(x.id)!==pid);
+  }
   const ids=new Set(rep.filter(x=>x.id).map(x=>String(x.id)));
-  return rep.filter(x=>!x.pr || !ids.has(String(x.pr)));
+  return rep.filter(x=>x.pr==null || !ids.has(String(x.pr)) || String(x.pr)===String(x.id));
 }
 /* the chain above a reply, oldest first (the post itself is not included) */
 function replyAncestors(p,r){
   const out=[], seen=new Set();
   let cur=r;
-  while(cur && cur.pr && !seen.has(cur.pr)){
-    seen.add(cur.pr);
-    const up=(p.rep||[]).find(x=>x.id===cur.pr);
+  if(r?.id) seen.add(String(r.id));             /* the reply itself is never in its own chain */
+  while(cur && cur.pr && !seen.has(String(cur.pr))){
+    seen.add(String(cur.pr));
+    const up=(p.rep||[]).find(x=>String(x.id)===String(cur.pr));
     if(!up) break;
     out.unshift(up); cur=up;
   }
@@ -9354,7 +9364,8 @@ function pushReplyDetail(pid, rid){
     $('#repOpen',s).disabled=false;
     /* above: the post, then the replies this one answers */
     const pu=S.users[p.u];
-    const anc=[{kind:'post',x:p},...replyAncestors(p,r).filter(replyIsVisible).map(x=>({kind:'reply',x}))];
+    const ancReps=replyAncestors(p,r).filter(replyIsVisible);
+    const anc=[{kind:'post',x:p},...ancReps.map(x=>({kind:'reply',x}))];
     chain.innerHTML=anc.map(({kind,x})=>{
       const au=S.users[x.u]||{name:'ユーザー',handle:''};
       const n=mediaListOf(x).length;
@@ -9368,7 +9379,9 @@ function pushReplyDetail(pid, rid){
       </div>`;
     }).join('');
     /* the reply itself, large, like the post on its detail screen */
-    const ru=S.users[r.u], kids=replyChildren(p,r).filter(replyIsVisible);
+    /* below: only direct replies to this one; never itself or anything in the chain above */
+    const above=new Set([String(r.id),...ancReps.map(x=>String(x.id))]);
+    const ru=S.users[r.u], kids=replyChildren(p,r).filter(x=>replyIsVisible(x) && !above.has(String(x.id)));
     focusBox.innerHTML=`<div class="pd-card rd-focus">
       <div class="pd-head">
         <button data-user="${r.u}" style="display:contents">${uav(r.u,48)}</button>
