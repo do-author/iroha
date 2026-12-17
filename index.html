@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.38';
+const APP_VER='14.39';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -10371,8 +10371,8 @@ function openReplyMenu(ref, after){
   }else{
     items.push(
       {t:S.muted.includes(r.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(r.u)},
-      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(r.u)},
-      {t:'報告する', danger:true, fn:()=>toast('報告を受け付けました')}
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(r.u)}
+      /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
     );
   }
   openMenu(items);
@@ -11259,7 +11259,7 @@ const GUIDE_TEXT=[
   ['見たくないものは遠ざけられます',
    'ミュートは静かに距離を置く方法、ブロックは完全に断つ方法です。どちらも相手には通知されません。'],
   ['やめてほしいこと',
-   '個人を特定できる情報の投稿、他の人を傷つける言葉、宣伝目的の連投はお控えください。報告は「…」から行えます。']
+   '個人を特定できる情報の投稿、他の人を傷つける言葉、宣伝目的の連投はお控えください。']
 ];
 const ABOUT_TEXT=()=>[
   ['iroha '+APP_VER, 'まとまらない気持ちを、そのまま置いていけるSNS。'],
@@ -14144,8 +14144,8 @@ function openPostMenu(pid){
   }else{
     items.push(
       {t:S.muted.includes(p.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(p.u)},
-      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(p.u)},
-      {t:'報告する', danger:true, fn:()=>toast('報告を受け付けました')}
+      {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(p.u)}
+      /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
     );
   }
   openMenu(items);
@@ -14226,12 +14226,7 @@ function openProfileMenu(uid,repaint){
     );
   }
 
-  items.push({t:'報告する', danger:true, fn:()=>confirmSheet({
-    title:`${u.name}を報告しますか？`,
-    lead:'不適切な投稿や迷惑行為がある場合に報告してください。',
-    go:'報告する', danger:true,
-    fn:()=>toast('報告を受け付けました')
-  })});
+  /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
   openMenu(items);
 }
 
@@ -14334,8 +14329,8 @@ function openNoteMenu(nid){
   openMenu([
     {t:'この通知を削除', fn:()=>deleteNote(nid)},
     {t:S.muted.includes(n.u)?`${u.name}のミュートを解除`:`${u.name}をミュート`, fn:()=>toggleMute(n.u)},
-    {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(n.u)},
-    {t:'報告する', danger:true, fn:()=>toast('報告を受け付けました')}
+    {t:`${u.name}をブロック`, danger:true, fn:()=>confirmBlock(n.u)}
+    /* v14.39: 「報告する」 is hidden until reports are really sent (it only showed a toast) */
   ]);
 }
 function deleteNote(nid){
