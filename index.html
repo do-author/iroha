@@ -4008,7 +4008,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='14.32';
+const APP_VER='14.33';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -8038,6 +8038,9 @@ function toggleLike(id, btn){
   const n=btn.querySelector('.num'); if(n) n.textContent=p.likes;
   if(p.liked){ btn.classList.remove('pop'); void btn.offsetWidth; btn.classList.add('pop');
     setTimeout(()=>btn.classList.remove('pop'),700); }
+  /* v14.33: every other card of this post too (Home while liking on a profile, and
+     the other way round), as the post-detail like button does */
+  syncCard(p);
 }
 
 /* live relative time
