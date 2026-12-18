@@ -891,7 +891,7 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 @keyframes shimmer{from{background-position:120% 0}to{background-position:-120% 0}}
 
 /* ---------- empty ---------- */
-.empty{padding:64px 30px; text-align:center; animation:riseIn 300ms var(--spring-soft) both}
+.empty{padding:64px 30px; text-align:center}   /* v15.10: plain text, no rise-in animation */
 .empty h3{margin:0 0 8px; font-size:15px; font-weight:800}
 .empty p{margin:0; font-size:13px; color:var(--ink-3); font-weight:600; line-height:1.8}
 
@@ -928,6 +928,9 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 }
 .navbtn svg{width:27px;height:27px}
 .navbtn:active{transform:scale(.86)}
+/* v15.10: a touch that starts on the bar never becomes a page scroll (iOS cancels the
+   tap when the finger moves a little); the bar handles the press itself (buildNav) */
+.nav{touch-action:none}
 .navbtn.on{color:var(--nav-pill-ink)}
 .navbtn .bdg{
   position:absolute; top:11px; right:calc(50% - 24px);
@@ -4044,7 +4047,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.9';
+const APP_VER='15.10';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -8560,8 +8563,30 @@ function buildNav(){
   </div>
   <button class="fab" id="fab" aria-label="投稿する"><span class="fab-core">${I.plus}</span></button>`;
 
+  /* v15.10: the tab touched first is the tab opened when the finger lifts, even if the
+     finger moved meanwhile (iOS used to treat a small move as a scroll and drop the tap).
+     click stays for the keyboard; the click that follows a handled touch is ignored. */
+  const nav=$('#nav');
+  let pressTab=null, pressId=null, pressDoneAt=0;
+  nav.addEventListener('pointerdown',e=>{
+    const b=e.target instanceof Element ? e.target.closest('.navbtn') : null;
+    if(!b || !e.isPrimary || e.button!==0) return;
+    pressTab=b.dataset.tab; pressId=e.pointerId;
+  });
+  const release=e=>{
+    if(pressTab===null || e.pointerId!==pressId) return;
+    const tab=pressTab; pressTab=null; pressId=null;
+    if(e.type!=='pointerup') return;
+    pressDoneAt=Date.now();
+    haptic(6); goTab(tab);
+  };
+  window.addEventListener('pointerup',release,true);
+  window.addEventListener('pointercancel',release,true);
   $$('#nav .navbtn').forEach(b=>{
-    b.addEventListener('click',()=>{ haptic(6); goTab(b.dataset.tab); });
+    b.addEventListener('click',()=>{
+      if(Date.now()-pressDoneAt<800) return;
+      haptic(6); goTab(b.dataset.tab);
+    });
   });
   $('#fab').addEventListener('click', ()=>{ haptic(9); openCompose(); });
   window.addEventListener('resize', ()=>{ moveNavInd(false); navMorph.refresh(); });
