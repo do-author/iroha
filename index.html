@@ -2247,6 +2247,11 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .birth-pick select:focus-visible{border-color:var(--ink)}
 .birth-err{margin:8px 2px 0; font-size:12px; font-weight:800; color:#E0245E; line-height:1.6}
 .birth-gate h1{margin-bottom:12px}
+/* v15.7 withdrawal: the settings row, the confirm sheet's list, the pending screen */
+.gitem .gt b.danger-t{color:#E0245E}
+.wd-list{margin:4px 0 18px; padding:0 0 0 18px; font-size:13px; line-height:1.75; color:var(--ink-2); font-weight:600; text-align:left}
+.wd-list li+li{margin-top:6px}
+.wd-gate .wd-when{margin:0 0 10px; font-size:15px; font-weight:800}
 /* v15.2: terms & privacy consent */
 .consent-row{display:flex; align-items:flex-start; gap:11px; margin-top:24px; cursor:pointer; -webkit-tap-highlight-color:transparent}
 .consent-row .ck{
@@ -4065,7 +4070,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.6';
+const APP_VER='15.7';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4170,7 +4175,11 @@ function cloudErr(where,err){
     ['media_window_closed','添付を付けられる時間が過ぎました。もう一度投稿してください'],
     ['client_time_not_allowed','保存できませんでした。アプリを開き直してからお試しください'],
     ['chat_state_locked','この操作はできません'],
-    ['media_type_unsupported','この形式のファイルは送れません（写真・動画・音声のみ）']
+    ['media_type_unsupported','この形式のファイルは送れません（写真・動画・音声のみ）'],
+    /* v15.7: withdrawal (sql/withdraw-1-account.sql) */
+    ['account_deleted','このアカウントは退会済みです'],
+    ['deletion_not_cancellable','退会を取り消せる期間を過ぎています'],
+    ['official_account','公式アカウントは退会できません']
   ];
   const hit=HARDEN_TOASTS.find(([k])=>text.includes(k));
   if(hit){ toast(hit[1],{hold:2600}); return; }
@@ -7399,12 +7408,98 @@ async function cloudSetProfileActive(active){
   if(r.error) throw r.error;
   if(S.users.me) S.users.me.isActive=value;
 }
-/* When a withdrawal UI is wired, keep profiles.id and call this.
-   On the next launch is_active=false makes the start screen appear again. */
-async function cloudWithdrawProfile(){
-  await cloudSetProfileActive(false);
+/* v15.7 withdrawal (sql/withdraw-1-account.sql). The server does everything: the
+   account is hidden at once, can be cancelled for 30 days from this device, and is
+   deleted after that. The app only asks, and reads its own row. */
+async function cloudRequestDeletion(){
+  const r=await CLOUD.client.rpc('iroha_request_deletion');
+  if(r.error) throw r.error;
   cloudClearDmWarmCache();
   cloudClearHomeWarmCache();
+  return r.data;
+}
+async function cloudCancelDeletion(){
+  const r=await cloudClient().rpc('iroha_cancel_deletion');
+  if(r.error) throw r.error;
+  return r.data;
+}
+/* my own row: null = not withdrawing (or the server has no table yet) */
+async function cloudFetchMyDeletion(uid){
+  const client=cloudClient(); if(!client||!uid) return null;
+  const r=await client.from('iroha_account_deletions').select('state,purge_after').eq('user_id',uid).maybeSingle();
+  if(r.error){ console.warn('[iroha withdraw] check',r.error.message||r.error); return null; }
+  return r.data||null;
+}
+function wdDateText(iso){
+  const d=new Date(iso);
+  if(isNaN(d)) return '';
+  return d.toLocaleString('ja-JP',{year:'numeric',month:'long',day:'numeric',hour:'numeric',minute:'2-digit'});
+}
+/* Settings > 退会する */
+function openWithdrawSheet(){
+  if($('#wdSheet')) return;
+  if(!CLOUD.enabled){ toast('デモでは退会できません'); return; }
+  if(S.users.me?.officialMark){ toast('公式アカウントは退会できません'); return; }
+  const sheet=el(`<div class="sheet" id="wdSheet">
+    <div class="grab"></div>
+    <h3 style="margin-top:10px">退会しますか？</h3>
+    <ul class="wd-list">
+      <li>プロフィールと投稿は、すぐにほかの人から見えなくなります。</li>
+      <li>30日のあいだは、この端末でアプリを開くと取り消せます。アプリのデータを消したり、端末を変えたりすると、取り消せません。</li>
+      <li>30日を過ぎると、プロフィール、投稿、返信、写真や動画、いいね、フォローなどが削除され、元に戻せません。</li>
+      <li>DMは、相手の画面に「退会したユーザー」として残ります。</li>
+    </ul>
+    <button class="bigbtn danger" id="wdGo">退会する</button>
+    <button class="textlink" id="wdNo">キャンセル</button>
+  </div>`);
+  $('#overlays').appendChild(sheet);
+  showScrim(true, close);
+  raf(()=>sheet.classList.add('on'));
+  let busy=false;
+  $('#wdNo',sheet).onclick=()=>{ if(!busy) close(); };
+  $('#wdGo',sheet).onclick=async()=>{
+    if(busy) return;
+    busy=true; haptic(14);
+    const go=$('#wdGo',sheet); go.disabled=true; go.textContent='手続きしています';
+    try{
+      await cloudRequestDeletion();
+      /* start again from boot: it shows the pending screen and nothing else runs */
+      location.reload();
+    }catch(e){
+      busy=false; go.disabled=false; go.textContent='退会する';
+      cloudErr('withdraw',e);
+    }
+  };
+  function close(){ sheet.classList.remove('on'); showScrim(false); setTimeout(()=>sheet.remove(),520); }
+}
+/* boot: shown instead of the app while withdrawing. Never resolves: cancelling reloads. */
+function openDeletionGate(row){
+  return new Promise(()=>{
+    const when=wdDateText(row.purge_after);
+    const layer=el(`<section class="first-setup birth-gate wd-gate" id="wdGate" aria-label="退会の手続き中">
+      <div class="first-setup-inner">
+        <div class="first-setup-brand">iroha</div>
+        <h1>退会の手続き中です</h1>
+        ${when?`<p class="wd-when">${esc(when)}に削除されます</p>`:''}
+        <p class="lead-l">それまでは、ここで退会を取り消せます。取り消すと、プロフィールと投稿はまた見えるようになります。アプリのデータを消すと、取り消せなくなります。</p>
+        <button class="bigbtn" id="wdCancel">退会を取り消す</button>
+      </div>
+    </section>`);
+    $('#app').appendChild(layer);
+    const btn=$('#wdCancel',layer);
+    btn.onclick=async()=>{
+      if(layer.classList.contains('busy')) return;
+      layer.classList.add('busy'); btn.textContent='取り消しています';
+      try{
+        await cloudCancelDeletion();
+        toast('退会を取り消しました');
+        setTimeout(()=>location.reload(),600);
+      }catch(e){
+        layer.classList.remove('busy'); btn.textContent='退会を取り消す';
+        cloudErr('cancel withdraw',e);
+      }
+    };
+  });
 }
 async function cloudDeleteChatForEveryone(c){
   if(!CLOUD.enabled||!c?.cloud) return;
@@ -11480,7 +11575,7 @@ function pushSettings(){
       </div>
     </div>
 
-    <div class="group" style="margin-bottom:40px"><h4>サポート</h4>
+    <div class="group"><h4>サポート</h4>
       <div class="gcard">
         <button class="gitem" id="stGuide"><span class="gi">${I.doc}</span>
           <div class="gt"><b>コミュニティガイドライン</b><span>安心して話すための約束</span></div><span class="chev">${I.chev}</span></button>
@@ -11492,6 +11587,13 @@ function pushSettings(){
           <div class="gt"><b>お問い合わせ</b><span id="contactNow">読み込んでいます</span></div></button>
         <button class="gitem" id="stAbout"><span class="gi">${I.info}</span>
           <div class="gt"><b>irohaについて</b><span>バージョン ${APP_VER}</span></div><span class="chev">${I.chev}</span></button>
+      </div>
+    </div>
+
+    <div class="group" style="margin-bottom:40px"><h4>アカウント</h4>
+      <div class="gcard">
+        <button class="gitem" id="stWithdraw"><span class="gi">${I.ban}</span>
+          <div class="gt"><b class="danger-t">退会する</b><span>30日のあいだは取り消せます</span></div><span class="chev">${I.chev}</span></button>
       </div>
     </div>`;
 
@@ -11681,6 +11783,7 @@ function pushSettings(){
   $('#stGuide',body).onclick=()=>pushDoc('コミュニティガイドライン', GUIDE_TEXT);
   /* v15.2 */
   $('#stTerms',body).onclick=()=>{ haptic(5); pushLegal('terms'); };
+  $('#stWithdraw',body).onclick=()=>{ haptic(5); openWithdrawSheet(); };
   $('#stPrivacy',body).onclick=()=>{ haptic(5); pushLegal('privacy'); };
   legalConf().then(c=>{ const n=$('#contactNow',body); if(n) n.textContent=c?.['問い合わせ先']||'読み込めませんでした'; });
   $('#stContact',body).onclick=async()=>{
@@ -16104,6 +16207,22 @@ async function boot(){
     try{
       existingSession=await cloudExistingSession();
       existingProfile=existingSession ? await cloudExistingProfile(existingSession) : null;
+
+      /* v15.7: withdrawing -> only the cancel screen; already deleted -> leave this
+         account and start again as a new person (its login is stopped by the server) */
+      if(existingProfile && existingProfile.is_active===false){
+        const wd=await cloudFetchMyDeletion(existingSession.user.id);
+        if(wd?.state==='pending'){
+          hideAppLoader(0);
+          await openDeletionGate(wd);
+        }else if(wd?.state==='purged'){
+          cloudClearDmWarmCache();
+          cloudClearHomeWarmCache();
+          try{ await cloudClient().auth.signOut({scope:'local'}); }catch(_){}
+          location.reload();
+          await new Promise(()=>{});
+        }
+      }
 
       /* One source of truth:
          - no profiles row         -> start screen

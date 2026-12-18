@@ -1,7 +1,7 @@
 {
   "_説明": "利用規約とプライバシーポリシーの設定。運営者・問い合わせ先・制定日はここだけで直す（本文の {{運営者}} {{問い合わせ先}} {{制定日}} がこの値に置き換わる）。displayVersion は文面を直すたびに上げる（同意は求め直さない）。consentVersion は大きな変更のときだけ 1 上げる（次に開いたとき、全員にもう一度同意を求める）。",
-  "displayVersion": "1.0",
-  "consentVersion": 1,
+  "displayVersion": "1.1",
+  "consentVersion": 2,
   "運営者": "iroha運営",
   "問い合わせ先": "iroha.service.info@gmail.com",
   "制定日": "2026年12月18日"
