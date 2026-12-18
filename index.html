@@ -2245,6 +2245,32 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .birth-pick select:focus-visible{border-color:var(--ink)}
 .birth-err{margin:8px 2px 0; font-size:12px; font-weight:800; color:#E0245E; line-height:1.6}
 .birth-gate h1{margin-bottom:12px}
+/* v15.2: terms & privacy consent */
+.consent-row{display:flex; align-items:flex-start; gap:11px; margin-top:24px; cursor:pointer; -webkit-tap-highlight-color:transparent}
+.consent-row .ck{
+  flex:none; width:22px; height:22px; margin-top:1px; border-radius:7px;
+  border:1.5px solid var(--ink-3); display:grid; place-items:center; color:transparent;
+  transition:background-color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out);
+}
+.consent-row .ck svg{width:14px; height:14px}
+.consent-row.on .ck{background:var(--ink); border-color:var(--ink); color:var(--bg)}
+.consent-row .ct{font-size:13.5px; font-weight:700; line-height:1.7; color:var(--ink-2)}
+.consent-row .lk{padding:0; font:inherit; font-weight:800; color:var(--ink); text-decoration:underline; text-underline-offset:3px}
+.consent-row:focus-visible{outline:2px solid var(--ink); outline-offset:4px; border-radius:8px}
+.legal-links{display:flex; flex-direction:column; gap:8px; margin:0 0 4px}
+.legal-links button{
+  display:flex; align-items:center; justify-content:space-between; width:100%;
+  padding:14px 16px; border:1.5px solid var(--line); border-radius:13px;
+  font:inherit; font-size:14.5px; font-weight:800; color:var(--ink); text-align:left;
+}
+.legal-links button svg{color:var(--ink-3)}
+.screen.legal-view{z-index:130; transform:none; transition:none; box-shadow:none}
+.legal-doc h2{margin:4px 0 14px; font-size:19px; font-weight:800; letter-spacing:-.02em}
+.legal-doc h3{margin:24px 0 6px; font-size:15px; font-weight:800}
+.legal-doc h4{margin:14px 0 4px; font-size:14px; font-weight:800; color:var(--ink)}
+.legal-doc p{margin:0 0 4px; font-size:14px; line-height:1.85}
+.legal-doc .meta{font-size:12.5px; color:var(--ink-3); line-height:1.7; margin:0}
+.legal-doc .legal-foot{margin-top:30px; padding-top:14px; border-top:1px solid var(--line)}
 .birth-gate .lead-l{margin:0 0 24px; font-size:13px; color:var(--ink-3); font-weight:600; line-height:1.8}
 .first-setup.busy{pointer-events:none}
 .first-setup.busy .bigbtn,.first-setup.busy .textlink{opacity:.48}
@@ -4037,7 +4063,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.1';
+const APP_VER='15.2';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4091,6 +4117,8 @@ const CLOUD={
   /* v15.1: birthday chosen in the first setup, saved right before the profile is
      activated; birthSet: true / false (my row exists or not) / null (not known) */
   pendingBirth:null, birthSet:null,
+  /* v15.2: consent version chosen in the first setup, recorded before the profile is made */
+  pendingConsent:null,
   /* v14.38: private Broadcast channels (deletes) and the profile channel */
   userChannel:null, postBc:new Map(), profileChannel:null, profileChannelKey:'', profileChTimer:0,
   /* What this device has learned is gone, shared by post detail and the 通知 tab so
@@ -4810,6 +4838,13 @@ async function cloudUploadProfileAsset(src,slot){
   const {data}=CLOUD.client.storage.from('iroha-public').getPublicUrl(path);
   return data.publicUrl;
 }
+/* v15.2: the consent from the first setup. A failure does not stop the start: the
+   consent screen asks again at the next launch */
+async function cloudSavePendingConsent(){
+  const v=CLOUD.pendingConsent; if(!v) return;
+  CLOUD.pendingConsent=null;
+  try{ await cloudSaveConsent(v); }catch(e){ console.warn('[iroha legal] save consent',e); }
+}
 async function cloudEnsureProfile(){
   const me=S.users.me;
   let r=await CLOUD.client.from('profiles').select('*').eq('id',CLOUD.userId).maybeSingle();
@@ -4825,6 +4860,7 @@ async function cloudEnsureProfile(){
   }
   /* v15.1: the birthday from the first setup goes first; the server refuses to
      create an active profile without one (age_required) */
+  await cloudSavePendingConsent();
   if(CLOUD.pendingBirth){ await cloudSaveBirthdate(CLOUD.pendingBirth); CLOUD.pendingBirth=null; }
   let handle=me.handle;
   for(let n=0;n<4;n++){
@@ -5385,6 +5421,182 @@ function openBirthGate(){
       else cloudErr('birthday',e);
     }
   };
+}
+
+/* =========================================================
+   TERMS & PRIVACY (v15.2): legal/legal.json, legal/terms.txt, legal/privacy.txt,
+   sql/terms-1-consent.sql
+   The texts live in separate files so they can be replaced without touching this
+   one. legal.json holds the operator, contact and dates ({{運営者}} {{問い合わせ先}}
+   {{制定日}} in the texts), displayVersion (any wording change) and consentVersion
+   (raised only for a major change: everyone is asked to agree again). The server
+   only records who agreed to which consentVersion and when (user_consents).
+   ========================================================= */
+const LEGAL={conf:null, texts:{}, mine:undefined};
+const LEGAL_FILES={terms:['利用規約','legal/terms.txt'], privacy:['プライバシーポリシー','legal/privacy.txt']};
+async function legalConf(){
+  if(LEGAL.conf) return LEGAL.conf;
+  try{
+    const r=await fetch('legal/legal.json',{cache:'no-cache'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const j=await r.json();
+    if(!Number.isInteger(j.consentVersion) || j.consentVersion<1) throw new Error('consentVersion');
+    LEGAL.conf=j;
+    return j;
+  }catch(e){ console.warn('[iroha legal] legal.json',e); return null; }
+}
+async function legalText(kind){
+  if(LEGAL.texts[kind]) return LEGAL.texts[kind];
+  const conf=await legalConf();
+  const r=await fetch(LEGAL_FILES[kind][1],{cache:'no-cache'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const t=(await r.text()).replace(/\{\{(運営者|問い合わせ先|制定日)\}\}/g,(m,k)=>conf&&conf[k]!=null?String(conf[k]):m);
+  LEGAL.texts[kind]=t;
+  return t;
+}
+/* plain text → escaped HTML. Headings: 「第N条…」, or 「N. …」 in a text without 第N条;
+   sub headings: 「(N) …」; the first line is the title */
+function legalDocHTML(text){
+  const lines=String(text).replace(/\r\n?/g,'\n').split('\n');
+  const articles=lines.some(l=>/^第\d+条/.test(l.trim()));
+  let title=false;
+  return lines.map(raw=>{
+    const l=raw.trim();
+    if(!l) return '';
+    if(!title){ title=true; return `<h2>${esc(l)}</h2>`; }
+    if(/^第\d+条/.test(l) || (!articles && /^\d+\.\s/.test(l))) return `<h3>${esc(l)}</h3>`;
+    if(/^\(\d+\)/.test(l)) return `<h4>${esc(l)}</h4>`;
+    if(/^(制定日|運営者|問い合わせ先)：/.test(l)) return `<p class="meta">${esc(l)}</p>`;
+    return `<p>${esc(l)}</p>`;
+  }).join('');
+}
+function legalDateJa(v){
+  const d=new Date(v); if(isNaN(d)) return '';
+  return `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`;
+}
+/* fills body with the text; foot adds the version line (settings) */
+async function legalFill(body, kind, {foot=false}={}){
+  body.innerHTML='<div class="doc legal-doc"><p class="meta">読み込んでいます</p></div>';
+  let html;
+  try{ html=legalDocHTML(await legalText(kind)); }
+  catch(e){ console.warn('[iroha legal] text',e); body.innerHTML='<div class="doc legal-doc"><p class="meta">読み込めませんでした。通信を確かめて、もう一度開いてください。</p></div>'; return; }
+  let tail='';
+  if(foot){
+    const conf=await legalConf();
+    const lines=[];
+    if(conf?.displayVersion!=null) lines.push(`文面の版：${esc(String(conf.displayVersion))}`);
+    if(CLOUD.enabled && !S.users.me?.officialMark){
+      const mine=await cloudFetchMyConsent();
+      if(mine) lines.push(`あなたが同意した版：${esc(String(mine.version))} ／ 同意した日：${esc(legalDateJa(mine.agreed_at))}`);
+      else if(mine===null) lines.push('同意の記録はまだありません');
+    }
+    if(lines.length) tail=`<div class="legal-foot">${lines.map(x=>`<p class="meta">${x}</p>`).join('')}</div>`;
+  }
+  body.innerHTML=`<div class="doc legal-doc">${html}${tail}</div>`;
+}
+/* settings: a pushed screen */
+function pushLegal(kind){
+  const s=screenShell(LEGAL_FILES[kind][0]);
+  push(s);
+  legalFill(s.querySelector('.js-scroll'), kind, {foot:true});
+}
+/* first setup and the consent screen: a layer above them, closed with the back button */
+function openLegalView(kind){
+  const s=screenShell(LEGAL_FILES[kind][0]);
+  s.classList.add('legal-view','in');
+  const bk=s.querySelector('.js-back');
+  if(bk) bk.onclick=()=>{ haptic(5); s.remove(); };
+  $('#app').appendChild(s);
+  legalFill(s.querySelector('.js-scroll'), kind);
+  return s;
+}
+/* the checkbox row with links; returns {el, checked()} */
+function consentRowHTML(id){
+  return `<div class="consent-row" id="${id}" role="checkbox" aria-checked="false" tabindex="0">
+    <span class="ck">${I.check}</span>
+    <span class="ct"><button type="button" class="lk" data-legal="terms">利用規約</button>と<button type="button" class="lk" data-legal="privacy">プライバシーポリシー</button>に同意する</span>
+  </div>`;
+}
+function wireConsentRow(row, onChange){
+  const set=v=>{ row.classList.toggle('on',v); row.setAttribute('aria-checked',String(v)); onChange?.(v); };
+  row.addEventListener('click',e=>{
+    const lk=e.target.closest('[data-legal]');
+    if(lk){ e.stopPropagation(); haptic(5); openLegalView(lk.dataset.legal); return; }
+    haptic(6); set(!row.classList.contains('on'));
+  });
+  row.addEventListener('keydown',e=>{ if(e.key===' '||e.key==='Enter'){ e.preventDefault(); set(!row.classList.contains('on')); } });
+  return {checked:()=>row.classList.contains('on')};
+}
+/* my newest consent row; null = none, undefined = cannot tell (SQL not run yet / offline) */
+async function cloudFetchMyConsent(){
+  if(!CLOUD.enabled || !CLOUD.client || !CLOUD.userId) return undefined;
+  const q=await CLOUD.client.from('user_consents').select('version,agreed_at').eq('user_id',CLOUD.userId).order('version',{ascending:false}).limit(1);
+  if(q.error){ console.warn('[iroha legal] consent check',q.error?.message||q.error); return undefined; }
+  LEGAL.mine=(q.data||[])[0]||null;
+  return LEGAL.mine;
+}
+/* records my consent; false when the server has no function yet */
+async function cloudSaveConsent(version){
+  const r=await CLOUD.client.rpc('iroha_agree_terms',{p_version:version});
+  if(r.error){
+    const text=String(r.error.message||''), code=String(r.error.code||'');
+    if(code==='PGRST202' || /could not find the function/i.test(text)){ console.warn('[iroha legal] no iroha_agree_terms yet'); return false; }
+    throw r.error;
+  }
+  LEGAL.mine={version, agreed_at:r.data?.agreed_at||new Date().toISOString()};
+  return true;
+}
+/* the screen that cannot be skipped; resolves once agreed */
+function openConsentGate(conf, updated){
+  if($('#consentGate')) return Promise.resolve();
+  return new Promise(resolve=>{
+    const layer=el(`<section class="first-setup birth-gate" id="consentGate" aria-label="利用規約とプライバシーポリシー">
+      <div class="first-setup-inner">
+        <div class="first-setup-brand">iroha</div>
+        <h1>${updated?'利用規約とプライバシーポリシーを更新しました':'利用規約とプライバシーポリシー'}</h1>
+        <p class="lead-l">irohaを続けて使うには、利用規約とプライバシーポリシーへの同意が必要です。</p>
+        <div class="legal-links">
+          <button type="button" data-legal="terms">利用規約${I.chev}</button>
+          <button type="button" data-legal="privacy">プライバシーポリシー${I.chev}</button>
+        </div>
+        ${consentRowHTML('gateConsent')}
+        <p class="birth-err" id="consentErr" hidden></p>
+        <button class="bigbtn" id="consentGo">同意してはじめる</button>
+      </div>
+    </section>`);
+    $('#app').appendChild(layer);
+    const err=$('#consentErr',layer), go=$('#consentGo',layer);
+    const showErr=m=>{ err.textContent=m; err.hidden=!m; };
+    $$('.legal-links [data-legal]',layer).forEach(b=>b.onclick=()=>{ haptic(5); openLegalView(b.dataset.legal); });
+    const row=wireConsentRow($('#gateConsent',layer),()=>showErr(''));
+    go.onclick=async()=>{
+      if(!row.checked()){ haptic(8); showErr('利用規約とプライバシーポリシーに同意してください'); return; }
+      layer.classList.add('busy'); go.textContent='記録しています';
+      try{
+        await cloudSaveConsent(conf.consentVersion);
+        layer.remove();
+        resolve();
+      }catch(e){
+        layer.classList.remove('busy'); go.textContent='同意してはじめる';
+        cloudErr('consent',e);
+      }
+    };
+  });
+}
+/* after launch: asked when I have not agreed to the current consentVersion */
+async function cloudCheckConsent(){
+  if(!CLOUD.enabled || S.users.me?.officialMark) return;
+  const conf=await legalConf();
+  if(!conf) return;
+  const mine=await cloudFetchMyConsent();
+  if(mine===undefined) return;
+  if(mine && Number(mine.version)>=conf.consentVersion) return;
+  await openConsentGate(conf, !!mine);
+}
+/* v15.2: the consent screen first, then the birthday screen */
+async function cloudLaunchChecks(){
+  try{ await cloudCheckConsent(); }catch(e){ console.warn('[iroha legal] check',e); }
+  await cloudCheckBirthdate();
 }
 
 const REPORT_REASONS=[
@@ -11142,6 +11354,12 @@ function pushSettings(){
       <div class="gcard">
         <button class="gitem" id="stGuide"><span class="gi">${I.doc}</span>
           <div class="gt"><b>コミュニティガイドライン</b><span>安心して話すための約束</span></div><span class="chev">${I.chev}</span></button>
+        <button class="gitem" id="stTerms"><span class="gi">${I.doc}</span>
+          <div class="gt"><b>利用規約</b><span>irohaを使うときの決まり</span></div><span class="chev">${I.chev}</span></button>
+        <button class="gitem" id="stPrivacy"><span class="gi">${I.lock}</span>
+          <div class="gt"><b>プライバシーポリシー</b><span>預かる情報と使いみち</span></div><span class="chev">${I.chev}</span></button>
+        <button class="gitem" id="stContact"><span class="gi">${I.info}</span>
+          <div class="gt"><b>お問い合わせ</b><span id="contactNow">読み込んでいます</span></div></button>
         <button class="gitem" id="stAbout"><span class="gi">${I.info}</span>
           <div class="gt"><b>irohaについて</b><span>バージョン ${APP_VER}</span></div><span class="chev">${I.chev}</span></button>
       </div>
@@ -11331,6 +11549,17 @@ function pushSettings(){
     else if(CLOUD.enabled && CLOUD.birthSet===true) toast('生年月日はほかの人には表示されません');
   };
   $('#stGuide',body).onclick=()=>pushDoc('コミュニティガイドライン', GUIDE_TEXT);
+  /* v15.2 */
+  $('#stTerms',body).onclick=()=>{ haptic(5); pushLegal('terms'); };
+  $('#stPrivacy',body).onclick=()=>{ haptic(5); pushLegal('privacy'); };
+  legalConf().then(c=>{ const n=$('#contactNow',body); if(n) n.textContent=c?.['問い合わせ先']||'読み込めませんでした'; });
+  $('#stContact',body).onclick=async()=>{
+    haptic(5);
+    const c=(await legalConf())?.['問い合わせ先'];
+    if(!c){ toast('問い合わせ先を読み込めませんでした'); return; }
+    try{ await navigator.clipboard.writeText(c); toast('問い合わせ先をコピーしました'); }
+    catch(_){ toast(c); }
+  };
   $('#stAbout',body).onclick=()=>pushDoc('irohaについて', ABOUT_TEXT());
   syncNotificationSettingsUI(body);
   push(s);
@@ -15513,6 +15742,8 @@ function openFirstSetup(prefill={}){
         ${birthPickerHTML()}
         <p class="hint">irohaは15歳以上の方のみご利用いただけます。生年月日はほかの人には表示されません</p>
         <p class="birth-err" id="firstBirthErr" hidden></p>`:''}
+        ${consentRowHTML('firstConsent')}
+        <p class="birth-err" id="firstConsentErr" hidden></p>
 
         <button class="bigbtn" id="firstStart">はじめる</button>
         <button class="textlink" id="firstSkip">スキップしてはじめる</button>
@@ -15531,6 +15762,17 @@ function openFirstSetup(prefill={}){
       return b;
     };
     if(birthErr) layer.querySelector('.birth-pick').addEventListener('change',()=>{ birthErr.hidden=true; });
+    /* v15.2: cannot go on without agreeing to the terms and the privacy policy */
+    const consentErr=$('#firstConsentErr',layer);
+    const consentRow=wireConsentRow($('#firstConsent',layer),()=>{ consentErr.hidden=true; });
+    legalConf();
+    const consent=async()=>{
+      const bad=m=>{ consentErr.textContent=m; consentErr.hidden=false; haptic(8); consentErr.scrollIntoView({block:'center',behavior:'smooth'}); return 0; };
+      if(!consentRow.checked()) return bad('利用規約とプライバシーポリシーに同意してください');
+      const conf=await legalConf();
+      if(!conf) return bad('利用規約を読み込めませんでした。通信を確かめて、もう一度お試しください');
+      return conf.consentVersion;
+    };
     const start=$('#firstStart',layer);
     const skip=$('#firstSkip',layer);
 
@@ -15573,6 +15815,7 @@ function openFirstSetup(prefill={}){
       if(!name){ toast('名前を入力してください'); return; }
       if([...name].length>10){ toast('名前は10文字以内にしてください'); return; }
       const b=birth(); if(!b.ok) return;
+      const cv=await consent(); if(!cv) return;
 
       layer.classList.add('busy');
       start.textContent='はじめています';
@@ -15581,6 +15824,7 @@ function openFirstSetup(prefill={}){
 
       resolve({
         layer,
+        consent:cv,
         name,
         gender,
         birth:b.date,
@@ -15591,6 +15835,7 @@ function openFirstSetup(prefill={}){
     skip.onclick=async()=>{
       /* skipping is for the name and gender only; the birthday is still needed */
       const b=birth(); if(!b.ok) return;
+      const cv=await consent(); if(!cv) return;
 
       layer.classList.add('busy');
       start.textContent='はじめています';
@@ -15599,6 +15844,7 @@ function openFirstSetup(prefill={}){
 
       resolve({
         layer,
+        consent:cv,
         name:initialName||'妖精さん',
         gender:['male','female','secret'].includes(prefill.gender)
           ? prefill.gender
@@ -15742,6 +15988,7 @@ async function boot(){
         hideAppLoader(0);
         firstSetup=await openFirstSetup({...(existingProfile||{}), askBirth});
         if(firstSetup.birth) CLOUD.pendingBirth=firstSetup.birth;
+        if(firstSetup.consent) CLOUD.pendingConsent=firstSetup.consent;
         showAppLoader('接続しています',0);
 
         /* A truly new profile is created only after the user presses a start button. */
@@ -15770,6 +16017,7 @@ async function boot(){
 
       try{
         /* v15.1: the server lets a profile become active only with a birthday aged 15+ */
+        await cloudSavePendingConsent();
         if(CLOUD.pendingBirth){ await cloudSaveBirthdate(CLOUD.pendingBirth); CLOUD.pendingBirth=null; }
         if(!firstSetup.skipped) await cloudSaveProfile(next);
         await cloudSetProfileActive(true);
@@ -15799,7 +16047,8 @@ async function boot(){
   if(CLOUD.enabled){
     cloudStartRealtime();
     /* v15.1: someone already using iroha is asked for a birthday once */
-    cloudCheckBirthdate().catch(e=>console.warn('[iroha age] check',e));
+    /* v15.2: the consent screen (terms / privacy) first, then the birthday */
+    cloudLaunchChecks().catch(e=>console.warn('[iroha age] check',e));
 
     /* Do not block first paint on the full cloud snapshot. Posts are painted as
        soon as they are ready; the heavier DM history continues afterwards. */
