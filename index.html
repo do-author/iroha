@@ -4063,7 +4063,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.2';
+const APP_VER='15.3';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4154,6 +4154,21 @@ function cloudErr(where,err){
     return;
   }
   if(text.includes('dm_peer_suspended')){ toast('この相手には現在メッセージを送れません',{hold:2600}); return; }
+  /* v15.3: refusals from the server hardening (sql/harden-1..3) and the upload type check */
+  const HARDEN_TOASTS=[
+    ['dm_blocked','この相手にはメッセージを送れません'],
+    ['dm_peer_unavailable','この相手には現在メッセージを送れません'],
+    ['dm_peer_invalid','この相手には現在メッセージを送れません'],
+    ['dm_not_participant','この会話にはメッセージを送れません'],
+    ['message_id_conflict','送信できませんでした。もう一度お試しください'],
+    ['post_locked','投稿の本文と添付は、あとから変えられません'],
+    ['media_window_closed','添付を付けられる時間が過ぎました。もう一度投稿してください'],
+    ['client_time_not_allowed','保存できませんでした。アプリを開き直してからお試しください'],
+    ['chat_state_locked','この操作はできません'],
+    ['media_type_unsupported','この形式のファイルは送れません（写真・動画・音声のみ）']
+  ];
+  const hit=HARDEN_TOASTS.find(([k])=>text.includes(k));
+  if(hit){ toast(hit[1],{hold:2600}); return; }
   toast('通信に失敗しました。あとでもう一度お試しください');
 }
 function must(data){
@@ -4185,13 +4200,47 @@ function hideAppLoader(minVisible=140){
     ? Math.max(0,minVisible-(Date.now()-APP_LOADER_SHOWN_AT)) : 0;
   setTimeout(()=>{ if(layer.isConnected) layer.classList.remove('on'); },wait);
 }
-function extFor(blob,name,kind){
-  const m=(name||'').match(/\.([a-z0-9]{1,8})$/i); if(m) return m[1].toLowerCase();
-  const mime=(blob&&blob.type)||'';
-  if(mime.includes('jpeg')) return 'jpg'; if(mime.includes('png')) return 'png'; if(mime.includes('webp')) return 'webp';
-  if(mime.includes('mp4')) return 'mp4'; if(mime.includes('quicktime')) return 'mov';
-  if(mime.includes('ogg')) return 'ogg'; if(mime.includes('mpeg')) return 'mp3'; if(mime.includes('wav')) return 'wav';
-  if(kind==='video') return 'mp4'; if(kind==='audio') return 'webm'; return 'bin';
+/* v15.3: the file type sent with an upload. Taken from the file itself when it is one
+   iroha accepts, otherwise from the file name's extension. When neither tells, the
+   upload stops before anything is sent (media_type_unsupported), the same list the
+   storage buckets accept (sql/harden-5-storage-types.sql). No SVG. */
+const UPLOAD_TYPES={
+  image:['image/jpeg','image/png','image/webp','image/gif','image/heic','image/heif'],
+  video:['video/mp4','video/quicktime','video/webm','video/x-m4v'],
+  audio:['audio/mp4','audio/aac','audio/mpeg','audio/webm','audio/ogg']
+};
+const UPLOAD_EXT_TYPES={
+  jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',heic:'image/heic',heif:'image/heif',
+  mp4:'video/mp4',m4v:'video/x-m4v',mov:'video/quicktime',qt:'video/quicktime',webm:'video/webm',
+  m4a:'audio/mp4',aac:'audio/aac',mp3:'audio/mpeg',oga:'audio/ogg',ogg:'audio/ogg',opus:'audio/ogg'
+};
+const UPLOAD_TYPE_EXT={
+  'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif',
+  'video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm','video/x-m4v':'m4v',
+  'audio/mp4':'m4a','audio/aac':'aac','audio/mpeg':'mp3','audio/webm':'webm','audio/ogg':'ogg'
+};
+function uploadType(blob,name,kind){
+  const ok=UPLOAD_TYPES[kind]; if(!ok) return null;
+  /* the same container is video/… or audio/… depending on what was attached */
+  const fit=t=>{
+    if(!t) return null;
+    if(kind==='audio' && (t==='video/mp4'||t==='video/webm')) t=t.replace('video/','audio/');
+    if(kind==='video' && t==='audio/webm') t='video/webm';
+    return ok.includes(t) ? t : null;
+  };
+  const own=String((blob&&blob.type)||'').split(';')[0].trim().toLowerCase();
+  const m=String(name||'').match(/\.([a-z0-9]{1,8})$/i);
+  const byName=m ? fit(UPLOAD_EXT_TYPES[m[1].toLowerCase()]) : null;
+  const mime=fit(own)||byName;
+  if(!mime) return null;
+  const ext=(m && byName===mime) ? m[1].toLowerCase() : UPLOAD_TYPE_EXT[mime];
+  return {mime,ext};
+}
+async function cloudUploadBlobOf(m){
+  return (m._file instanceof Blob) ? m._file : await fetch(m.src).then(r=>r.blob());
+}
+function cloudUploadNeeded(m){
+  return !!(m && !(m.bucket&&m.path) && m.src && (m.src.startsWith('blob:')||m.src.startsWith('data:')));
 }
 async function cloudUploadMedia(m,{scope='post',chatId=null,limited=false}={}){
   if(!CLOUD.enabled || !m) return m;
@@ -4209,20 +4258,22 @@ async function cloudUploadMedia(m,{scope='post',chatId=null,limited=false}={}){
   if(!m.src || (!m.src.startsWith('blob:')&&!m.src.startsWith('data:'))) return m;
   /* Prefer the original selected File when available. This avoids depending on
      fetch(blob:) in iOS/PWA while an upload is starting after the composer closes. */
-  const blob=(m._file instanceof Blob) ? m._file : await fetch(m.src).then(r=>r.blob());
-  const ext=extFor(blob,m.name,m.kind);
+  const blob=await cloudUploadBlobOf(m);
+  const type=uploadType(blob,m.name,m.kind);
+  if(!type) throw new Error('media_type_unsupported');
+  const ext=type.ext;
   const id=(crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2));
   const isDm=scope==='dm';
   /* restricted posts: private bucket, read through signed URLs only by people who can see the post */
   let bucket=isDm?'iroha-dm':(limited && CLOUD.limitedBucket!==false ? 'iroha-limited' : 'iroha-public');
   const folder=isDm ? `${chatId}/${CLOUD.userId}` : `${CLOUD.userId}/${scope}`;
   const path=`${folder}/${id}.${ext}`;
-  let up=await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:blob.type||undefined,upsert:false});
+  let up=await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:type.mime,upsert:false});
   if(up.error && bucket==='iroha-limited'){
     /* bucket not created yet: keep posting, publicly stored as before */
     console.warn('[iroha cloud] iroha-limited unavailable, using iroha-public',up.error);
     CLOUD.limitedBucket=false; bucket='iroha-public';
-    up=await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:blob.type||undefined,upsert:false});
+    up=await CLOUD.client.storage.from(bucket).upload(path,blob,{contentType:type.mime,upsert:false});
   }
   must(up);
   const out={kind:m.kind,bucket,path,name:m.name||'',dur:m.dur||0};
@@ -4832,9 +4883,10 @@ async function cloudUploadProfileAsset(src,slot){
   if(/^https?:/.test(src)) return src;
   if(!src.startsWith('blob:')&&!src.startsWith('data:')) return src;
   const blob=await fetch(src).then(r=>r.blob());
-  const ext=extFor(blob,'',slot==='avatar'?'image':'image');
-  const path=`${CLOUD.userId}/profile/${slot}-${Date.now()}.${ext}`;
-  must(await CLOUD.client.storage.from('iroha-public').upload(path,blob,{contentType:blob.type||undefined,upsert:true}));
+  const type=uploadType(blob,'','image');
+  if(!type) throw new Error('media_type_unsupported');
+  const path=`${CLOUD.userId}/profile/${slot}-${Date.now()}.${type.ext}`;
+  must(await CLOUD.client.storage.from('iroha-public').upload(path,blob,{contentType:type.mime,upsert:true}));
   const {data}=CLOUD.client.storage.from('iroha-public').getPublicUrl(path);
   return data.publicUrl;
 }
@@ -5954,8 +6006,9 @@ function cloudRefreshUI(refreshFeed=true){
       if(c&&th){
         const near=th.scrollHeight-th.scrollTop-th.clientHeight<100;
       
-        /* このDMを開いているなら、届いた瞬間に既読 */
-        if(c.unread>0){
+        /* このDMを開いているなら、届いた瞬間に既読。
+           v15.3: 画面が見えているときだけ（裏に回っている間は未読のまま。見えたときに既読） */
+        if(c.unread>0 && dmScreenVisible()){
           c.unread=0;
           cloudMarkChatRead(c.id);
         }
@@ -7183,7 +7236,13 @@ async function cloudBackfillMediaSize(key,w,h){
 /* Upload every attachment for one parent, in order. */
 async function cloudUploadAll(list, opts){
   const out=[];
-  for(const it of (list||[]).filter(Boolean).slice(0,MEDIA_MAX)){
+  const items=(list||[]).filter(Boolean).slice(0,MEDIA_MAX);
+  /* v15.3: every file's type is checked before the first one is sent, so one file of
+     an unknown type stops the whole post / reply / message before anything uploads */
+  for(const it of items){
+    if(cloudUploadNeeded(it) && !uploadType(await cloudUploadBlobOf(it),it.name,it.kind)) throw new Error('media_type_unsupported');
+  }
+  for(const it of items){
     out.push(await cloudUploadMedia(it, opts));
   }
   return out;
@@ -7250,7 +7309,7 @@ async function cloudSetReplyLike(r){
 async function cloudSaveProfile(u){
   if(!CLOUD.enabled) return;
   const avatar=await cloudUploadProfileAsset(u.img,'avatar'), banner=await cloudUploadProfileAsset(u.banner,'banner');
-  const r=await CLOUD.client.from('profiles').update({name:u.name,handle:u.handle,bio:u.bio||'',av:u.av,gender:u.gender||'secret',avatar_url:avatar,banner_url:banner,dm_policy:S.who,updated_at:new Date().toISOString()}).eq('id',CLOUD.userId);
+  const r=await CLOUD.client.from('profiles').update({name:u.name,handle:u.handle,bio:u.bio||'',av:u.av,gender:u.gender||'secret',avatar_url:avatar,banner_url:banner,dm_policy:S.who}).eq('id',CLOUD.userId);
   if(r.error) throw r.error; u.img=avatar; u.banner=banner;
 }
 function cloudIsHandleTakenError(err){
@@ -7275,7 +7334,7 @@ async function cloudHandleTaken(handle){
 }
 async function cloudSetDmPolicy(policy){
   if(!CLOUD.enabled) return;
-  const r=await CLOUD.client.from('profiles').update({dm_policy:policy,updated_at:new Date().toISOString()}).eq('id',CLOUD.userId);
+  const r=await CLOUD.client.from('profiles').update({dm_policy:policy}).eq('id',CLOUD.userId);
   if(r.error) throw r.error;
   if(S.users.me) S.users.me.dmPolicy=policy;
 }
@@ -7303,7 +7362,7 @@ async function cloudSetProfileActive(active){
   if(!CLOUD.enabled) return;
   const value=!!active;
   const r=await CLOUD.client.from('profiles')
-    .update({is_active:value,updated_at:new Date().toISOString()})
+    .update({is_active:value})
     .eq('id',CLOUD.userId);
   if(r.error) throw r.error;
   if(S.users.me) S.users.me.isActive=value;
@@ -7382,6 +7441,29 @@ async function cloudGetOrCreateChat(uid){
   await CLOUD.client.from('direct_chat_state').upsert({chat_id:c.id,user_id:CLOUD.userId},{onConflict:'chat_id,user_id'});
   return c;
 }
+/* v15.3: the conversation request goes through the server function iroha_request_chat
+   (sql/harden-1-dm-open.sql): it opens the chat and writes the first message (or the
+   「会話申請を送信しました」 notice) in one step. Returns null when that function is not
+   on the server yet, so the caller falls back to the old way. */
+async function cloudRequestChat(uid,text,mid){
+  if(!CLOUD.enabled || !cloudUserKeyIsReal(uid) || CLOUD.requestRpc===false) return null;
+  const r=await CLOUD.client.rpc('iroha_request_chat',{p_peer:cloudKey(uid),p_body:text||'',p_message_id:mid});
+  if(r.error){
+    const code=String(r.error.code||''), msg=String(r.error.message||'');
+    if(code==='PGRST202' || /could not find the function/i.test(msg)){
+      console.warn('[iroha dm] no iroha_request_chat yet, using the old way');
+      CLOUD.requestRpc=false;
+      return null;
+    }
+    throw r.error;
+  }
+  const chat=r.data?.chat, row=r.data?.message;
+  if(!chat?.id || !row?.id) throw new Error('request_failed');
+  let c=S.chats.find(x=>x.id===chat.id);
+  if(!c){ c={id:chat.id,u:uid,unread:0,ts:Date.now(),msgs:[],cloud:true}; S.chats.push(c); }
+  c.cloud=true;
+  return {c, m:cloudMessageFromRow(row)};
+}
 async function cloudSendMessage(c,m){
   if(!CLOUD.enabled||!c.cloud) return m;
   const stored=await cloudUploadAll(mediaListOf(m),{scope:'dm',chatId:c.id});
@@ -7452,7 +7534,7 @@ function cloudRefreshOpenChat(cid){
         delete c._dmWarm;
         /* read: now that what is on screen is the server's, while it is still open */
         const open=!!$(`.screen[data-chat="${CSS.escape(key)}"]`);
-        if(open){ c.unread=0; cloudMarkChatRead(c.id); }
+        if(open && dmScreenVisible()){ c.unread=0; cloudMarkChatRead(c.id); }
         if(changed || open){ chatSig=null; cloudRefreshUI(false); }
         resolve();
       }catch(e){ reject(e); }
@@ -7461,6 +7543,20 @@ function cloudRefreshOpenChat(cid){
   DM_OPEN_REFRESH.set(key,run);
   return run;
 }
+/* v15.3: a DM is marked read only while iroha is on screen. The server stops a DM push
+   for messages already read (sql/harden-3-push-limits.sql), so a chat left open in the
+   background must not swallow the push. */
+function dmScreenVisible(){ return document.visibilityState==='visible'; }
+document.addEventListener('visibilitychange',()=>{
+  if(!dmScreenVisible()) return;
+  let any=false;
+  $$('.screen[data-chat]').forEach(sc=>{
+    const c=S.chats.find(x=>x.id===sc.dataset.chat);
+    if(!c || c._dmWarm || !(c.unread>0)) return;
+    c.unread=0; cloudMarkChatRead(c.id); any=true;
+  });
+  if(any){ chatSig=null; syncNavBadges(); if(S.tab==='chat') renderChatList(); }
+});
 async function cloudMarkChatRead(cid){
   if(!CLOUD.enabled) return;
   const r=await CLOUD.client.from('direct_chat_state').upsert(
@@ -14569,21 +14665,32 @@ function openRequest(postId, uidOverride, startChecked=false){
     void (async()=>{
       let sent=false;
       try{
-        if(!c && cloudUserKeyIsReal(uid)) c=await cloudGetOrCreateChat(uid);
-        if(!c){
-          c={id:'c'+Date.now(), u:uid, unread:0, ts:Date.now(), msgs:[]};
-          S.chats.push(c);
-        }
-        if(dmPolicyOf(uid)==='replied' && !canSendDmNow(c)){
+        if(c && dmPolicyOf(uid)==='replied' && !canSendDmNow(c)){
           throw new Error('dm_waiting_for_reply');
         }
+        /* v15.3: through the server function; null = not on this server, the old way below */
+        const viaServer=await cloudRequestChat(uid,text,newRowId());
+        if(viaServer){
+          c=viaServer.c;
+          const m=viaServer.m;
+          if(!c.msgs.some(x=>String(x.id)===String(m.id))) c.msgs.push(m);
+        }else{
+          if(!c && cloudUserKeyIsReal(uid)) c=await cloudGetOrCreateChat(uid);
+          if(!c){
+            c={id:'c'+Date.now(), u:uid, unread:0, ts:Date.now(), msgs:[]};
+            S.chats.push(c);
+          }
+          if(dmPolicyOf(uid)==='replied' && !canSendDmNow(c)){
+            throw new Error('dm_waiting_for_reply');
+          }
 
-        const m=text
-          ? {id:newRowId(),me:true,t:text,ts:Date.now()}
-          : {id:newRowId(),me:true,sys:true,t:'会話申請を送信しました',ts:Date.now()};
+          const m=text
+            ? {id:newRowId(),me:true,t:text,ts:Date.now()}
+            : {id:newRowId(),me:true,sys:true,t:'会話申請を送信しました',ts:Date.now()};
 
-        await cloudSendMessage(c,m);
-        c.msgs.push(m);
+          await cloudSendMessage(c,m);
+          c.msgs.push(m);
+        }
         c.ts=Date.now();
         sent=true;
 
