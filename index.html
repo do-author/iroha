@@ -894,6 +894,21 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .empty{padding:64px 30px; text-align:center}   /* v15.10: plain text, no rise-in animation */
 .empty h3{margin:0 0 8px; font-size:15px; font-weight:800}
 .empty p{margin:0; font-size:13px; color:var(--ink-3); font-weight:600; line-height:1.8}
+/* v15.11: loading placeholders (skeletons) until a screen's first load, then a short fade */
+.skel-row{display:flex; align-items:center; gap:13px; padding:16px 18px; border-bottom:1px solid var(--line-soft)}
+.skel-row .sk-av{flex:0 0 auto; border-radius:50%}
+.skel-row .sk-lines{flex:1 1 auto; min-width:0}
+.skel-row .sk-lines .sk{height:12px}
+.skel-row .sk-lines .sk+.sk{margin-top:9px}
+.search-list.is-results .skel-row{margin:0 -12px}
+.skel-grid{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; margin:0 -12px}
+.skel-grid .sk{aspect-ratio:1 / 1; border-radius:0}
+.skel-bub{display:flex; margin-top:10px}
+.skel-bub.me{justify-content:flex-end}
+.skel-bub .sk{height:38px; border-radius:19px}
+.sk.sk-num{display:inline-block; width:20px; height:11px; border-radius:6px; vertical-align:-1px}
+.skel-in{animation:skelIn 120ms var(--ease-out) both}
+@keyframes skelIn{from{opacity:0}to{opacity:1}}
 
 /* ============ BOTTOM NAV ============ */
 .navwrap{
@@ -4047,7 +4062,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.10';
+const APP_VER='15.11';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4404,6 +4419,7 @@ async function cloudPaintPriorityHome(sb,me,posts){
   S.posts=[...localOutbox,...quick].sort((a,b)=>b.ts-a.ts);
   CLOUD.feedDirty=false;
   CLOUD.postsInitialLoading=false;
+  markLoaded('home');
   cloudRefreshUI(true);
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   await waitForPriorityHomeMedia();
@@ -4862,21 +4878,16 @@ function cloudClearHomeWarmCache(){
 }
 
 function cloudPrepareFastShell(){
-  /* Restore the previous device snapshot immediately — home posts (v14.9) and
-     DMs — then let Supabase catch up in the background. Without a home snapshot
-     (first launch) posts show the loading shell until the first server load. */
+  /* v15.11: every screen starts empty and shows its skeleton until this launch's
+     first server load (LOADED). What the device kept from the last launch (the home
+     and DM warm caches) is no longer shown; it is still saved. */
   Object.keys(S.users).forEach(id=>{
     if(id!=='me' && (S.users[id]?.demo || S.users[id]?.bot)) delete S.users[id];
   });
   S.posts=S.posts.filter(p=>p.pending||p.failed);
   CLOUD.postsInitialLoading=true;
-  const hadDmCache=cloudRestoreDmWarmCache();
-  if(!hadDmCache){
-    S.chats=S.chats.filter(c=>c.cloud && (c.msgs||[]).some(m=>m.pending||m.failed));
-  }
-  /* after the DM cache: it rebuilds the people it knows from scratch */
-  CLOUD.homeWarmShown=cloudRestoreHomeWarmCache();
-  if(CLOUD.homeWarmShown) CLOUD.postsInitialLoading=false;
+  S.chats=S.chats.filter(c=>c.cloud && (c.msgs||[]).some(m=>m.pending||m.failed));
+  CLOUD.homeWarmShown=false;
   S.notes={like:[],reply:[]};
 }
 
@@ -5778,7 +5789,8 @@ async function cloudApplyHomeRows(posts,loadProfiles){
   S.posts=[...localOutbox,...remotePosts].sort((a,b)=>b.ts-a.ts);
   CLOUD.feedDirty=false;
   CLOUD.postsInitialLoading=false;
-  CLOUD.homeWarmShown=false;          /* the server snapshot has replaced the device one */
+  CLOUD.homeWarmShown=false;
+  markLoaded('home');          /* the server snapshot has replaced the device one */
   CLOUD.newPostRows=[];
   scheduleHomeWarmCacheSave();
 }
@@ -5857,6 +5869,11 @@ async function cloudApplyDmRows({chats,states},loadProfiles){
   await attachMediaLists('message', cloudChats.flatMap(c=>c.msgs||[]), m=>m.id);
   S.chats=cloudChats;
   scheduleDmWarmCacheSave();
+  /* v15.11: each chat's newest page and the DM list are now this launch's */
+  cloudChats.forEach(c=>markLoaded('chat:'+c.id));
+  const firstList=!LOADED.has('chats')||LOAD_FAILED.has('chats');
+  markLoaded('chats');
+  if(firstList && PANES.chat){ chatSig=null; quiet(()=>renderChatList()); }
 
   /* If a chat was deleted by either participant, this device must also forget
      old 「申請済み」 markers so the relationship really returns to "from scratch". */
@@ -6005,7 +6022,7 @@ function cloudRefreshUI(refreshFeed=true){
     if(S.tab==='me') renderMe();
     $$('.screen[data-chat]').forEach(sc=>{
       const c=S.chats.find(x=>x.id===sc.dataset.chat), th=$('#thread',sc);
-      if(c&&th){
+      if(c&&th&&!th.dataset.skel){   /* v15.11: a skeleton thread is painted when its first load ends */
         const near=th.scrollHeight-th.scrollTop-th.clientHeight<100;
       
         /* このDMを開いているなら、届いた瞬間に既読。
@@ -6156,6 +6173,13 @@ async function cloudApplyNotificationRows(rows){
     const made=cloudNoteFromRow(n);
     if(made) S.notes[made.list].push(made.item);
     if(n.read_at) S.noteSeen.add(n.id);
+  }
+  /* v15.11: the first load ends the 通知 tab's skeleton; what it shows counts as looked at */
+  const first=!LOADED.has('notes')||LOAD_FAILED.has('notes');
+  markLoaded('notes');
+  if(first && PANES.bell){
+    if(S.tab==='bell') openNoteSegment(noteSeg);
+    quiet(()=>renderNotes());
   }
 }
 /* Light refresh for opening the 通知 tab: notifications only (1 request, plus at
@@ -8706,7 +8730,10 @@ function goTab(id){
   if(id==='bell' && CLOUD.enabled){
     cloudRefreshNotes()
       .then(()=>{ if(S.tab==='bell') cloudRepaintSharedViews(); })
-      .catch(e=>console.warn('[iroha cloud] notes refresh',e));
+      .catch(e=>{
+        console.warn('[iroha cloud] notes refresh',e);
+        if(!LOADED.has('notes')){ markFailed('notes'); quiet(()=>renderNotes()); }   /* v15.11 */
+      });
   }
   moveNavInd(true);
   syncNavBadges();
@@ -8791,8 +8818,12 @@ function paneHome(p){
     /* swap the list in place: no card entrance fade on a filter switch */
     quiet(()=>renderFeed(false));
     if(typeof navMorph!=='undefined') navMorph.refresh();
-    /* then ask the server for this tab and fill in / drop what differs */
-    if(CLOUD.enabled) cloudSyncFilter(S.filter).catch(e=>cloudErr('filter sync',e));
+    /* then ask the server for this tab: the first time behind a skeleton (v15.11),
+       later filling in / dropping what differs */
+    if(CLOUD.enabled){
+      if(!feedReady()) ensureFeedLoaded(S.filter);
+      else cloudSyncFilter(S.filter).catch(e=>cloudErr('filter sync',e));
+    }
   }));
   wireScroll($('#feedScroll',p), $('#homeBar',p));
   attachPTR($('#feedScroll',p), p, refreshFeed);
@@ -8884,6 +8915,64 @@ function feedLoadingHTML(){
   </article>`;
   return `<div data-feed-loading role="status" aria-live="polite" aria-label="投稿を読み込んでいます">${card()}${card()}${card()}</div>`;
 }
+
+/* =========================================================
+   FIRST LOAD (v15.11)
+   The first time a screen is opened after launch it shows a skeleton and is loaded
+   from the server; only that counts as "on hand", and later openings show it at
+   once. What the device kept from the last launch, and posts Home happens to hold,
+   do not count. Keys: home, filter:<fav|following>, me, prof:<uid>, notes, chats,
+   chat:<id>, post:<id>, fl:<uid>:<kind>. The launch sync (cloudSync) loads home,
+   notes, chats and each chat's newest page; the me tab's first page follows it.
+   A failed first load still ends the skeleton (LOAD_FAILED): the screen shows what
+   it has, or says it could not load, and pull-to-refresh tries again.
+   Without the cloud (demo) everything counts as loaded.
+   ========================================================= */
+const LOADED=new Set(), LOAD_FAILED=new Set();
+function isLoaded(key){ return !CLOUD.enabled || LOADED.has(key); }
+function markLoaded(key){ LOADED.add(key); LOAD_FAILED.delete(key); }
+function markFailed(key){ if(!LOADED.has(key)) LOAD_FAILED.add(key); LOADED.add(key); }
+const LOAD_FAIL_HTML='<div class="empty"><h3>読み込めませんでした</h3><p>下に引っぱると、もう一度読み込みます</p></div>';
+const SK_NUM='<span class="sk sk-num" aria-hidden="true"></span>';
+function skelRowsHTML(n=6,av=48){
+  const w=['38%','52%','30%','46%','34%','42%'];
+  let rows='';
+  for(let i=0;i<n;i++) rows+=`<div class="skel-row" aria-hidden="true"><span class="sk sk-av" style="width:${av}px;height:${av}px"></span><div class="sk-lines"><div class="sk" style="width:${w[i%w.length]}"></div><div class="sk" style="width:${i%2?'78%':'64%'}"></div></div></div>`;
+  return `<div role="status" aria-label="読み込んでいます">${rows}</div>`;
+}
+function skelGridHTML(){
+  return `<div class="skel-grid" role="status" aria-label="読み込んでいます">${'<span class="sk" aria-hidden="true"></span>'.repeat(9)}</div>`;
+}
+function skelBubblesHTML(){
+  const b=[['46%',0],['34%',1],['58%',0],['40%',1],['28%',0]];
+  return `<div role="status" aria-label="読み込んでいます">${b.map(([w,me])=>`<div class="skel-bub${me?' me':''}" aria-hidden="true"><span class="sk" style="width:${w}"></span></div>`).join('')}</div>`;
+}
+function searchSkelHTML(tab){
+  return tab==='users' ? skelRowsHTML(6) : tab==='media' ? skelGridHTML() : feedLoadingHTML();
+}
+/* host shows a skeleton until skelDone(host), which fades the real content in
+   (not an empty-state message, and not with reduced motion) */
+function skelPaint(host,html){ if(!host) return; host.dataset.skel='1'; host.innerHTML=html; }
+function skelDone(host){
+  if(!host || !host.dataset.skel) return;
+  delete host.dataset.skel;
+  if(REDUCED || host.querySelector('.empty')) return;
+  host.classList.remove('skel-in'); void host.offsetWidth; host.classList.add('skel-in');
+}
+/* Home's tabs: 新着 is Home itself; お気に入り / フォロー中 load on their own */
+function feedKey(f=S.filter){ return f==='new' ? 'home' : 'filter:'+f; }
+function feedReady(){ return isLoaded(feedKey()); }
+const FEED_LOADS=new Map();
+function ensureFeedLoaded(f){
+  if(!CLOUD.enabled || f==='new' || isLoaded(feedKey(f)) || FEED_LOADS.has(f)) return;
+  const job=(async()=>{
+    if(CLOUD.initialSyncPromise) await CLOUD.initialSyncPromise;   /* who I favourite / follow */
+    try{ await cloudSyncFilter(f); markLoaded(feedKey(f)); }
+    catch(e){ cloudErr('filter sync',e); markFailed(feedKey(f)); }
+    if(S.filter===f && $('#feed')) quiet(()=>renderFeed(false));
+  })().finally(()=>FEED_LOADS.delete(f));
+  FEED_LOADS.set(f,job);
+}
 function renderFeed(animate){
   const feed=$('#feed'); if(!feed) return;
   const q=QUIET;
@@ -8895,12 +8984,18 @@ function renderFeed(animate){
   } else paint();
 
   function paint(){
-    feed.innerHTML = CLOUD.enabled && CLOUD.postsInitialLoading && !list.length
-      ? feedLoadingHTML()
+    /* v15.11: a skeleton until this tab's first load (my posts still being sent stay on top) */
+    const ready=feedReady();
+    if(!ready) feed.dataset.skel='1';
+    feed.innerHTML = !ready
+      ? list.filter(p=>p.pending||p.failed).map(p=>postCard(p,{feedStable:true})).join('')+feedLoadingHTML()
+      : !list.length && LOAD_FAILED.has(feedKey())
+        ? LOAD_FAIL_HTML
       : list.length
         ? list.map((p,i)=>postCard(p,{mediaPriority:i<6?'high':'low',feedStable:true})).join('')
         : `<div class="empty"><h3>${(S.filter==='fav'?'お気に入りの人の':S.filter==='following'?'フォロー中の人の':'')+(S.mediaFilter==='image'?'画像・動画の':S.mediaFilter==='audio'?'音声の':'')+'投稿はまだありません'}</h3>
            <p>${S.filter==='fav'?'プロフィールからお気に入りに登録すると、ここに投稿がまとまります':'最初のひとことを置いてみませんか'}</p></div>`;
+    if(ready) skelDone(feed);
     wirePostActions(feed);
     wireFeedMediaStability(feed);
     wireCarousels(document);
@@ -9073,6 +9168,14 @@ function moveSeg(seg, ind, animate=true){
 }
 function renderNotes(animate){
   const host=$('#noteList'); if(!host) return;
+  /* v15.11: a skeleton until this launch's first load of my notifications */
+  if(!isLoaded('notes')){
+    lastNoteViewSig='__loading';
+    skelPaint(host,skelRowsHTML(7));
+    const sg=$('#noteSeg');
+    if(sg) ['like','reply'].forEach(k=>{ const t=sg.querySelector(`[data-seg="${k}"] small`); if(t) t.textContent=''; });
+    return;
+  }
   lastNoteViewSig=noteViewSig();
   const q=QUIET;
   const list=visibleNotes(noteSeg);
@@ -9106,7 +9209,9 @@ function renderNotes(animate){
         </div>
         <button class="p-more" data-note="${n.id}" aria-label="その他">${I.dots}</button>
       </div>`;}).join('')
+      : LOAD_FAILED.has('notes') ? LOAD_FAIL_HTML
       : `<div class="empty"><h3>お知らせはまだありません</h3><p>いいねや返信が届くと、ここに表示されます</p></div>`;
+    skelDone(host);
     revealAll(host,0,q);
     $$('.row',host).forEach(r=>r.addEventListener('pointerdown',e=>rippleAt(r,e)));
     host.onclick=e=>{
@@ -9156,6 +9261,7 @@ function paneChat(p){
 let chatSig=null;
 function renderChatList(instant=false){
   const host=$('#chatList'); if(!host) return;
+  if(!isLoaded('chats')){ chatSig=null; skelPaint(host,skelRowsHTML(7,52)); return; }   /* v15.11 */
   const q=QUIET;
   const qq=($('#chatQ')?.value||'').trim();
   const list=S.chats.filter(c=>{
@@ -9182,7 +9288,9 @@ function renderChatList(instant=false){
         ${c.unread?`<span class="unread">${c.unread}</span>`:''}
       </div>
     </div>`;}).join('')
+    : (!qq && LOAD_FAILED.has('chats')) ? LOAD_FAIL_HTML
     : `<div class="empty"><h3>${qq?'見つかりませんでした':'会話はまだありません'}</h3><p>${qq?'別のことばで探してみてください':'気になる投稿から「話す」を押すと、ここに会話が並びます'}</p></div>`;
+  skelDone(host);
   if(instant){
     $$('.stagger',host).forEach(n=>{
       n.classList.add('in');
@@ -9227,6 +9335,7 @@ function renderMe(){
   const q=QUIET;
   const u=S.users.me;
   const mine=S.posts.filter(p=>p.u==='me');
+  const meLoading=!isLoaded('me');   /* v15.11: skeleton until my first page of this launch */
   if(meTab!=='posts' && meTab!=='media') meTab='posts';
   host.innerHTML=`
     <div class="banner" style="${escAttr(bannerCSS(u))}"></div>
@@ -9241,10 +9350,10 @@ function renderMe(){
       <h2>${esc(u.name)}${genderTag(u)}</h2>
       <p class="handle">@${esc(u.handle)}</p>
       ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
-      ${followCountsHTML(u)}
+      ${followCountsHTML(u,meLoading)}
     </div>
     <div class="utabs" id="meTabs">
-      <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small id="meCountPosts">${mePostsTotal(mine)}</small></button>
+      <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small id="meCountPosts">${meLoading?SK_NUM:mePostsTotal(mine)}</small></button>
       <button class="utab${meTab==='media'?' on':''}" data-ut="media">画像・動画</button>
       <div class="uind" id="meInd"></div>
     </div>
@@ -9267,13 +9376,16 @@ function renderMe(){
     box.style.transition='none';
     box.style.opacity='1';
     box.style.transform='none';
+    if(meLoading){ skelPaint(box, meTab==='media'?skelGridHTML():feedLoadingHTML()); ME_SHOWN=new Set(); paintMeFoot(); return; }
     if(meTab==='posts'){
       box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
+        : LOAD_FAILED.has('me') ? LOAD_FAIL_HTML
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>「＋」から、いまの気持ちを置いてみましょう</p></div>`;
     }else{
       box.innerHTML = profileMediaGridHTML(mine,'画像や動画を付けて投稿すると、ここに並びます');
       wireFeedMediaStability(box);   /* video thumbnails (first frame + cached JPEG) */
     }
+    skelDone(box);
     box.onclick=onPostClick;
     wireCarousels(document);
     wireFeedMediaStability(box);
@@ -9294,13 +9406,13 @@ function moveU(tabs, ind, animate=true){
 /* Profile 画像・動画 tab: every photo/video of the person's posts as a tight grid
    (TikTok profile / Photos app style). Built as one .mstrip so the viewer pages through all of it. */
 /* ---------- follow (public relationship, separate from the private お気に入り) ---------- */
-function followCountsHTML(u){
+function followCountsHTML(u,loading=false){   /* v15.11: loading → skeleton numbers */
   const uid=escAttr(u.id);
   /* お気に入り is private, so only my own profile shows (and lists) it */
   return `<p class="follow-counts">
-    <button type="button" data-fl="friends" data-fl-uid="${uid}"><b>${followListUids(u.id,'friends').length}</b>友達</button>
-    <button type="button" data-fl="following" data-fl-uid="${uid}"><b>${followListUids(u.id,'following').length}</b>フォロー</button>
-    <button type="button" data-fl="followers" data-fl-uid="${uid}"><b>${followListUids(u.id,'followers').length}</b>フォロワー</button>
+    <button type="button" data-fl="friends" data-fl-uid="${uid}"><b>${loading?SK_NUM:followListUids(u.id,'friends').length}</b>友達</button>
+    <button type="button" data-fl="following" data-fl-uid="${uid}"><b>${loading?SK_NUM:followListUids(u.id,'following').length}</b>フォロー</button>
+    <button type="button" data-fl="followers" data-fl-uid="${uid}"><b>${loading?SK_NUM:followListUids(u.id,'followers').length}</b>フォロワー</button>
   </p>`;
 }
 /* who is in each list. Cloud: from the follows rows. Demo: only my own relations are known. */
@@ -9323,7 +9435,9 @@ function pushFollowList(uid,kind){
   const title=kind==='fav'?'お気に入り':kind==='friends'?'友達':kind==='following'?'フォロー中':'フォロワー';
   const s=screenShell(uid==='me'||kind==='fav'?title:`${owner.name}の${title}`);
   const body=s.querySelector('.js-scroll');
+  const flKey=`fl:${uid}:${kind}`;   /* v15.11 */
   const paint=()=>{
+    if(!isLoaded(flKey)){ skelPaint(body,skelRowsHTML(8)); return; }
     const ids=followListUids(uid,kind);
     body.innerHTML = ids.length ? ids.map(id=>{
       const u=S.users[id];
@@ -9337,6 +9451,7 @@ function pushFollowList(uid,kind){
       </div>`;
     }).join('') : `<div class="empty"><h3>${kind==='fav'?'お気に入りの人はいません':kind==='friends'?'友達はいません':kind==='following'?'フォロー中の人はいません':'フォロワーはいません'}</h3>
         <p>${kind==='fav'?'プロフィールの「お気に入り」から追加できます（相手には通知されません）':kind==='friends'?'お互いにフォローすると友達になります':'フォローすると、ここに並びます'}</p></div>`;
+    skelDone(body);
     $$('[data-fl-open]',body).forEach(r=>{
       r.addEventListener('pointerdown',e=>rippleAt(r,e));
       r.addEventListener('click',()=>{ haptic(5); pushProfile(r.dataset.flOpen); });
@@ -9358,11 +9473,17 @@ function pushFollowList(uid,kind){
   };
   if(CLOUD.enabled){
     const before=listSig();
-    sync().then(()=>{ if(s.isConnected && listSig()!==before) paint(); })
-      .catch(e=>console.warn('[iroha cloud] follow list',e));
+    const first=!LOADED.has(flKey);
+    sync().then(()=>{ markLoaded(flKey); if(s.isConnected && (first || listSig()!==before)) paint(); })
+      .catch(e=>{
+        console.warn('[iroha cloud] follow list',e);
+        if(!first) return;
+        markFailed(flKey); cloudErr('follow list',e);
+        if(s.isConnected) paint();
+      });
   }
   attachPTR(body,s,async()=>{
-    try{ await sync(); }catch(e){ cloudErr('refresh follow list',e); }
+    try{ await sync(); markLoaded(flKey); }catch(e){ cloudErr('refresh follow list',e); }
     if(s.isConnected) paint();
   });
 }
@@ -9609,6 +9730,10 @@ function pushProfile(uid){
   /* from a tab with nothing stacked, my own profile is just that tab */
   if(isMe && !stackEls.length){ goTab('me'); return; }
   profTab='posts';
+  /* v15.11: until this person's first load of this launch, the numbers and the lists
+     are skeletons (name, picture and bio are shown as known) */
+  const profKey=isMe ? 'me' : 'prof:'+uid;
+  const profLoading=()=>CLOUD.enabled && !S.blocked.includes(uid) && (isMe || cloudUserKeyIsReal(uid)) && !LOADED.has(profKey);
   const s=screenShell('プロフィール',{right:isMe?'':`<button class="iconbtn" id="profMore" aria-label="その他">${I.dots}</button>`});
   s.dataset.owner=uid;
   s.classList.add('xprof-screen');
@@ -9627,6 +9752,7 @@ function pushProfile(uid){
     const isBlocked=S.blocked.includes(uid);
     const isMuted=!isBlocked && S.muted.includes(uid);
     const mine=isBlocked?[]:S.posts.filter(p=>p.u===uid && canSeePostAudience(p));
+    const loading=profLoading();
     body.innerHTML=`
       <div class="banner" style="${escAttr(bannerCSS(u))}"></div>
       <div class="prof under xprof">
@@ -9644,15 +9770,15 @@ function pushProfile(uid){
         ${isBlocked?'<span class="profile-rel-status blocked">ブロック中</span>':isMuted?'<span class="profile-rel-status">ミュート中</span>':''}
         ${u.official?`<span class="pill-official">${I.bot}iroha公式BOT</span>`:u.demo?`<span class="badge-demo">DEMO アカウント</span>`:''}
         ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
-        ${isBlocked?'':followCountsHTML(u)}
+        ${isBlocked?'':followCountsHTML(u,loading)}
         ${isBlocked||isMe?'':`<div class="xprof-actions">
           <button class="obtn follow-btn${u.following?' on':''}" id="followBtn">${u.following?'フォロー中':'フォローする'}</button>
           <button class="obtn" id="dmBtn">メッセージ</button>
         </div>`}
       </div>
       <div class="utabs" id="pfTabs">
-        <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:profilePostCount(u)}</small></button>
-        <button class="utab${profTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${profileMediaItems(mine).length}</small></button>
+        <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:loading?SK_NUM:profilePostCount(u)}</small></button>
+        <button class="utab${profTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${loading?SK_NUM:profileMediaItems(mine).length}</small></button>
         <div class="uind" id="pfInd"></div>
       </div>
       <div style="padding:6px 12px 40px" id="pfList"></div>`;
@@ -9724,14 +9850,17 @@ function pushProfile(uid){
       box.style.transition='none';
       box.style.opacity='1';
       box.style.transform='none';
+      if(loading){ skelPaint(box, profTab==='media'?skelGridHTML():feedLoadingHTML()); return; }
       if(profTab==='media'){
         box.innerHTML = profileMediaGridHTML(mine, isMe?'画像や動画を付けて投稿すると、ここに並びます':'公開されると、ここに並びます');
         box.onclick=onPostClick;
         wireFeedMediaStability(box);   /* video thumbnails (first frame + cached JPEG) */
+        skelDone(box);
         return;
       }
       box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>公開されると、ここに並びます</p></div>`;
+      skelDone(box);
       box.onclick=onPostClick;
       wireCarousels(document);
       wireFeedMediaStability(box);
@@ -9749,17 +9878,25 @@ function pushProfile(uid){
         followListUids(uid,'following').length,followListUids(uid,'followers').length,
         S.posts.filter(p=>p.u===uid).map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])]);
     };
-    const before=profileSig();
+    const before=profileSig(), first=!LOADED.has(profKey);
     cloudRefreshProfile(uid).then(()=>{
-      if(!s.isConnected || profileSig()===before) return;
+      markLoaded(profKey);
+      if(!s.isConnected || (!first && profileSig()===before)) return;
       u=S.users[uid]||u;
       paint();
-    }).catch(e=>console.warn('[iroha cloud] profile open',e));
+    }).catch(e=>{
+      console.warn('[iroha cloud] profile open',e);
+      if(!first) return;
+      markFailed(profKey); cloudErr('profile open',e);
+      if(s.isConnected) paint();
+    });
+  }else if(isMe && profLoading()){
+    cloudRefreshMePosts().finally(()=>{ if(s.isConnected) paint(); });
   }
   /* pull to refresh: ask the server about this person right now */
   attachPTR(body,s,async()=>{
     if(CLOUD.enabled && !isMe && cloudUserKeyIsReal(uid)){
-      try{ await cloudRefreshProfile(uid); }catch(e){ cloudErr('refresh profile',e); }
+      try{ await cloudRefreshProfile(uid); markLoaded(profKey); }catch(e){ cloudErr('refresh profile',e); }
     }
     if(!s.isConnected) return;
     u=S.users[uid]||u;
@@ -9951,7 +10088,9 @@ function pushThread(cid){
   /* A warm-cache chat can be behind the server. Do not advance last_read_at to
      "now" before the fresh page arrives, or unseen messages could be marked read.
      cloudRefreshUI() will mark it read after the current server snapshot replaces it. */
-  if(!c._dmWarm){
+  /* v15.11: not loaded this launch yet: a skeleton, and nothing is marked read before the server answers */
+  const needLoad=CLOUD.enabled && !!c.cloud && !isLoaded('chat:'+c.id);
+  if(!c._dmWarm && !needLoad){
     c.unread=0;
     cloudMarkChatRead(c.id);
   }
@@ -9991,7 +10130,8 @@ function pushThread(cid){
   const th=$('#thread',s);
   /* Reuse old message nodes if this DM has been opened before.
      Existing media is therefore already decoded/loaded and appears immediately. */
-  paintThread(th,c,{reuse:true});
+  if(needLoad) skelPaint(th,skelBubblesHTML());
+  else paintThread(th,c,{reuse:true});
 
   const inp=$('#msgIn',s), send=$('#sendBtn',s), dmAttBox=$('#dmAtt',s);
   let dmAtts=[];
@@ -10143,7 +10283,21 @@ function pushThread(cid){
   /* v14.30: may I send photos / videos here — asked for this one person, every open */
   if(CLOUD.enabled && cloudUserKeyIsReal(c.u)) void cloudCheckDmPeer(c.u);
   /* v14.36: the newest messages and my read state, from the server, on every open */
-  if(CLOUD.enabled && c.cloud) cloudRefreshOpenChat(c.id).catch(e=>console.warn('[iroha cloud] open chat',e));
+  if(CLOUD.enabled && c.cloud){
+    let failed=false;
+    cloudRefreshOpenChat(c.id)
+      .catch(e=>{ failed=true; console.warn('[iroha cloud] open chat',e); if(needLoad) cloudErr('open chat',e); })
+      .finally(()=>{
+        if(!needLoad) return;
+        if(failed) markFailed('chat:'+c.id); else markLoaded('chat:'+c.id);
+        if(!th.isConnected || !th.dataset.skel) return;
+        const live=S.chats.find(x=>String(x.id)===String(c.id))||c;
+        paintThread(th,live,{reuse:true});
+        skelDone(th);
+        th.scrollTop=th.scrollHeight;
+        pinThreadToBottom(th);
+      });
+  }
 
   /* v5.0: only media close to the viewport is signed/downloaded. */
   wireDmThreadLazyMedia(th,c);
@@ -10638,7 +10792,8 @@ function pushPostDetail(pid){
         do{
           syncAgain=false;
           const cur=livePost();
-          await cloudRefreshPostReplies(cur);
+          try{ await cloudRefreshPostReplies(cur); markLoaded('post:'+pid); }
+          catch(e){ if(!isLoaded('post:'+pid)){ markFailed('post:'+pid); if(s.isConnected) refreshRepliesView(); } throw e; }
           /* a reload may have replaced the post object while we were waiting */
           const now=livePost();
           if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; now.likes=cur.likes; now.liked=cur.liked; }
@@ -10692,14 +10847,18 @@ function pushPostDetail(pid){
 
   function paintReplies(fresh){
     livePost();
+    /* v15.11: the replies' first load of this launch shows a skeleton */
+    if(p.cloud && !isLoaded('post:'+pid)){ paintedSig='__loading'; skelPaint(list,skelRowsHTML(3,36)); return; }
     paintedSig=replySig();
     /* v14.25: only the direct replies; replies to a reply live on that reply's screen */
     const top=replyChildren(p,null).filter(replyIsVisible);
     if(!top.length){
       list.innerHTML=`<div class="rep-empty">まだ返信がありません。<br>最初に声をかけてみよう。</div>`;
+      skelDone(list);
       return;
     }
     list.innerHTML=top.map((r,i)=>replyRowHTML(p,r,{fresh: fresh===true ? i===top.length-1 : (!!fresh && r.id===fresh)})).join('');
+    skelDone(list);
     wireReplyList(list,{getPost:livePost, repaint:()=>refreshRepliesView(), replyTo:r=>setTarget(r)});
   }
   $('#tabsRoot').classList.add('post-detail-no-bg-slide');
@@ -10978,9 +11137,11 @@ function pushReplyDetail(pid, rid){
     };
     /* below: the replies to it */
     const shown=kids;
+    if(p.cloud && !isLoaded('post:'+pid)){ paintedSig='__loading'; skelPaint(list,skelRowsHTML(3,36)); return; }   /* v15.11 */
     list.innerHTML = shown.length
       ? shown.map((x,i)=>replyRowHTML(p,x,{fresh:fresh && i===shown.length-1})).join('')
       : `<div class="rep-empty">まだ返信がありません。<br>最初に声をかけてみよう。</div>`;
+    skelDone(list);
     wireReplyList(list,{getPost:livePost, repaint:()=>paint(), replyTo:x=>openReply(x)});
   }
 
@@ -11006,7 +11167,8 @@ function pushReplyDetail(pid, rid){
     syncRun=(async()=>{
       try{
         const cur=livePost();
-        await cloudRefreshPostReplies(cur);
+        try{ await cloudRefreshPostReplies(cur); markLoaded('post:'+pid); }
+        catch(e){ if(!isLoaded('post:'+pid)){ markFailed('post:'+pid); if(s.isConnected) paint(); } throw e; }
         const now=livePost();
         if(now!==cur){ now.rep=cur.rep; now.replies=cur.replies; }
         dropDeletingReplies(now);
@@ -12273,7 +12435,7 @@ function pushSearch(){
   const paintFoot=()=>{
     const st=data[tab];
     if(!query || !st){ foot.innerHTML=''; return; }
-    if(st.loading) foot.innerHTML=`<div class="search-more">読み込んでいます…</div>`;
+    if(st.loading && st.ids.length) foot.innerHTML=`<div class="search-more">読み込んでいます…</div>`;
     else if(st.failed) foot.innerHTML=`<button class="search-more search-retry" type="button">読み込めませんでした。もう一度読み込む</button>`;
     else foot.innerHTML='';
   };
@@ -12285,18 +12447,23 @@ function pushSearch(){
   /* whole list for the current tab */
   const paintAll=()=>{
     if(!query){
+      if(!isLoaded('home')){ skelPaint(list,feedLoadingHTML()); paintFoot(); return; }   /* v15.11 */
       const recent=S.posts.filter(p=>!p.profileOnly && !S.blocked.includes(p.u) && !!S.users[p.u]).slice(0,6);
       list.innerHTML=recent.map(p=>postCard(p)).join('') || `<div class="empty"><h3>まだ投稿はありません</h3><p>ユーザーID・名前・ことばで探せます</p></div>`;
+      skelDone(list);
       revealAll(list); wireList(); paintFoot();
       return;
     }
     const st=data[tab];
     const html=itemsHTML(tab,st.ids);
+    /* v15.11: a skeleton until the first page of this search */
+    if(!html && !st.done && !st.failed){ skelPaint(list,searchSkelHTML(tab)); paintFoot(); return; }
     if(!html){
       list.innerHTML = st.done ? emptyHTML(tab) : '';
     }else{
       list.innerHTML = tab==='media' ? `<div class="mstrip pgrid"><div class="mstrip-track">${html}</div></div>` : html;
     }
+    skelDone(list);
     wireList(); paintFoot();
   };
   /* a later page: add to what is already on screen */
@@ -12396,7 +12563,7 @@ function pushSearch(){
     moveU(tabs,ind);
     scroller.scrollTop=0;
     if(data[tab].started) paintAll();
-    else { list.innerHTML=''; loadMore(tab); }
+    else { paintAll(); loadMore(tab); }
   }));
 
   const run=()=>{
@@ -12409,13 +12576,15 @@ function pushSearch(){
     if(v) raf(()=>moveU(tabs,ind,false));
     scroller.scrollTop=0;
     if(!v){ paintAll(); return; }
-    list.innerHTML='';
+    paintAll();   /* v15.11: the skeleton until the first page */
     loadMore(tab);
   };
   let t=null;
   q.addEventListener('input',()=>{ clearTimeout(t); t=setTimeout(run,300); });
   q.addEventListener('keydown',e=>{ if(e.key==='Enter'){ clearTimeout(t); run(); q.blur(); } });
   paintAll();
+  /* v15.11: 最近の投稿 waits for Home's first load */
+  if(!isLoaded('home') && CLOUD.initialSyncPromise) CLOUD.initialSyncPromise.then(()=>{ if(s.isConnected && !query) paintAll(); });
   push(s);
   setTimeout(()=>q.focus(),420);
 }
@@ -15615,6 +15784,11 @@ async function refreshFeed(){
       prependFeedPosts(added);
       CLOUD.newPostRows=[]; paintNewPostsButton();
       await cloudSyncFilter(S.filter);
+      /* v15.11: a pull also ends a skeleton or a failed first load */
+      const k=feedKey(), was=!LOADED.has(k)||LOAD_FAILED.has(k);
+      markLoaded(k);
+      if(k==='home') CLOUD.postsInitialLoading=false;
+      if(was) quiet(()=>renderFeed(false));
       await cloudRefreshVisibleCounts();
     }catch(e){ cloudErr('refresh feed',e); }
   }else{
@@ -15707,6 +15881,7 @@ function cloudRefreshMePosts({force=false,quiet=false}={}){
     .concat([[mePostsTotal(S.posts.filter(p=>p.u==='me'))]]));
   const before=sig();
   ME_FEED.sync=(async()=>{
+    if(CLOUD.initialSyncPromise) await CLOUD.initialSyncPromise;   /* v15.11: my follow counts come with it */
     const sb=CLOUD.client, me=CLOUD.userId;
     const [rows,countRes]=await Promise.all([
       cloudFetchMyPostsPage(null),
@@ -15736,8 +15911,17 @@ function cloudRefreshMePosts({force=false,quiet=false}={}){
     ME_FEED.totalBase=meCloudPosts().length;
     if(S.users.me) S.users.me.posts=ME_FEED.total??S.users.me.posts;
   })()
-    .then(()=>{ if(S.tab==='me' && sig()!==before) QUIET_renderMe(); })
-    .catch(e=>{ if(force && !quiet) cloudErr('refresh my posts',e); else console.warn('[iroha cloud] my posts',e); })
+    .then(()=>{
+      const first=!LOADED.has('me')||LOAD_FAILED.has('me');
+      markLoaded('me');
+      if(S.tab==='me' && (first || sig()!==before)) QUIET_renderMe();
+    })
+    .catch(e=>{
+      const first=!LOADED.has('me');
+      markFailed('me');
+      if(first && S.tab==='me') QUIET_renderMe();
+      if(force && !quiet) cloudErr('refresh my posts',e); else console.warn('[iroha cloud] my posts',e);
+    })
     .finally(()=>{ ME_FEED.sync=null; ME_FEED.syncedAt=Date.now(); if(S.tab==='me'){ paintMeFoot(); raf(meFillCheck); } });
   return ME_FEED.sync;
 }
@@ -16294,6 +16478,14 @@ async function boot(){
       })
       .finally(()=>{
         CLOUD.initialSyncPromise=null;
+        /* v15.11: a part the launch sync could not load still ends its skeleton */
+        const missed=['home','notes','chats'].filter(k=>!LOADED.has(k));
+        missed.forEach(markFailed);
+        if(missed.length){
+          CLOUD.postsInitialLoading=false;
+          quiet(()=>{ if($('#feed')) renderFeed(false); if(PANES.bell) renderNotes(); if(PANES.chat){ chatSig=null; renderChatList(); } });
+        }
+        ensureFeedLoaded(S.filter);   /* a saved お気に入り / フォロー中 tab */
         /* v14.24: my own first page in the background, so the me tab is ready when opened */
         cloudRefreshMePosts({force:true,quiet:true});
       });
