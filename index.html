@@ -1106,6 +1106,8 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
 .row-r{flex:0 0 auto; display:flex; flex-direction:column; align-items:flex-end; gap:7px; padding-top:2px}
 .time-s{font-size:13px; color:var(--ink-3); font-weight:600}
+/* notifications: tighter rows; the time uses the DM list's time style (.time-s) */
+#noteList .row{padding-top:11px; padding-bottom:11px}
 .unread{
   min-width:22px;height:22px;padding:0 7px;border-radius:11px;background:#E0245E;color:#fff;
   font-size:12px;font-weight:800; display:grid;place-items:center; line-height:1;
@@ -4063,7 +4065,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.4';
+const APP_VER='15.5';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4170,6 +4172,15 @@ function cloudErr(where,err){
   const hit=HARDEN_TOASTS.find(([k])=>text.includes(k));
   if(hit){ toast(hit[1],{hold:2600}); return; }
   toast('通信に失敗しました。あとでもう一度お試しください');
+}
+/* v15.5: a short name for an error: its code and the constraint / error name in its message */
+function cloudErrName(err){
+  const code=String(err?.code||'').trim();
+  const msg=String(err?.message||err||'');
+  const quoted=[...msg.matchAll(/"([A-Za-z0-9_.]+)"/g)].map(m=>m[1]).pop();
+  const word=msg.match(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/);
+  const name=quoted||word?.[0]||msg.replace(/\s+/g,' ').slice(0,40);
+  return [code,name].filter(Boolean).join(' ')||'不明';
 }
 function must(data){
   if(data && data.error) throw data.error;
@@ -8954,7 +8965,7 @@ function renderNotes(animate){
         <button class="av-tap" data-user="${n.u}" style="display:contents">${uav(n.u,48)}</button>
         <div class="row-main">
           <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(v.t)}</div>
-          <div class="row-s">${esc(v.s)}・${ago(n.ts)}</div>
+          <div class="row-s">${esc(v.s)}・<span class="time-s">${ago(n.ts)}</span></div>
         </div>
         <button class="p-more" data-note="${n.id}" aria-label="その他">${I.dots}</button>
       </div>`;}).join('')
@@ -12013,6 +12024,9 @@ function pushEdit(){
         toast('このユーザーIDは他のユーザーが使用しています');
       }else{
         cloudErr('profile',e);
+        /* v15.5: show which error refused the save (code + constraint / error name), so the
+           cause can be seen on an iPhone without a console. Not over a specific held message. */
+        if(Date.now()>=TOAST_HOLD_UNTIL) toast(`プロフィールを保存できませんでした（${cloudErrName(e)}）`,{hold:6000});
       }
     }finally{
       if(saveBtn.isConnected) saveBtn.disabled=false;
