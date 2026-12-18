@@ -4063,7 +4063,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.3';
+const APP_VER='15.4';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -7429,34 +7429,15 @@ async function cloudSetMute(uid,on){
     .eq('muted_id',id);
   if(r.error) throw r.error;
 }
-async function cloudGetOrCreateChat(uid){
-  if(!CLOUD.enabled||!cloudUserKeyIsReal(uid)) return null;
-  const other=cloudKey(uid), [a,b]=[CLOUD.userId,other].sort();
-  let q=await CLOUD.client.from('direct_chats').select('*').eq('user_a',a).eq('user_b',b).maybeSingle(); if(q.error) throw q.error;
-  if(!q.data){ q=await CLOUD.client.from('direct_chats').insert({user_a:a,user_b:b}).select().single(); if(q.error&&q.error.code==='23505') q=await CLOUD.client.from('direct_chats').select('*').eq('user_a',a).eq('user_b',b).single();
-    /* v14.30: the insert policy (iroha_can_start_chat) refuses a favourites-only DM with 42501 */
-    if(q.error&&q.error.code==='42501') throw new Error('dm_favorite_only');
-    if(q.error) throw q.error; }
-  let c=S.chats.find(x=>x.id===q.data.id); if(!c){ c={id:q.data.id,u:uid,unread:0,ts:Date.now(),msgs:[],cloud:true}; S.chats.push(c); }
-  await CLOUD.client.from('direct_chat_state').upsert({chat_id:c.id,user_id:CLOUD.userId},{onConflict:'chat_id,user_id'});
-  return c;
-}
 /* v15.3: the conversation request goes through the server function iroha_request_chat
    (sql/harden-1-dm-open.sql): it opens the chat and writes the first message (or the
-   「会話申請を送信しました」 notice) in one step. Returns null when that function is not
-   on the server yet, so the caller falls back to the old way. */
+   「会話申請を送信しました」 notice) in one step. Since sql/harden-4-dm-lock.sql the app
+   cannot create a chat or write system_text itself, so this is the only way.
+   Returns null only offline / for demo accounts (the local request below). */
 async function cloudRequestChat(uid,text,mid){
-  if(!CLOUD.enabled || !cloudUserKeyIsReal(uid) || CLOUD.requestRpc===false) return null;
+  if(!CLOUD.enabled || !cloudUserKeyIsReal(uid)) return null;
   const r=await CLOUD.client.rpc('iroha_request_chat',{p_peer:cloudKey(uid),p_body:text||'',p_message_id:mid});
-  if(r.error){
-    const code=String(r.error.code||''), msg=String(r.error.message||'');
-    if(code==='PGRST202' || /could not find the function/i.test(msg)){
-      console.warn('[iroha dm] no iroha_request_chat yet, using the old way');
-      CLOUD.requestRpc=false;
-      return null;
-    }
-    throw r.error;
-  }
+  if(r.error) throw r.error;
   const chat=r.data?.chat, row=r.data?.message;
   if(!chat?.id || !row?.id) throw new Error('request_failed');
   let c=S.chats.find(x=>x.id===chat.id);
@@ -7466,8 +7447,10 @@ async function cloudRequestChat(uid,text,mid){
 }
 async function cloudSendMessage(c,m){
   if(!CLOUD.enabled||!c.cloud) return m;
+  /* system notices are written only by the server (iroha_request_chat) */
+  if(m.sys) throw new Error('system_text_not_allowed');
   const stored=await cloudUploadAll(mediaListOf(m),{scope:'dm',chatId:c.id});
-  const q=await CLOUD.client.from('messages').insert({id:m.id,chat_id:c.id,sender_id:CLOUD.userId,body:m.sys?'':(m.t||''),system_text:m.sys?(m.t||''):null,media:mediaPayload(stored[0])||null}).select().single();
+  const q=await CLOUD.client.from('messages').insert({id:m.id,chat_id:c.id,sender_id:CLOUD.userId,body:m.t||'',media:mediaPayload(stored[0])||null}).select().single();
   if(q.error) throw q.error;
   m.id=q.data.id;
   m.ts=q.data.created_at?new Date(q.data.created_at).getTime():m.ts;
@@ -14668,14 +14651,13 @@ function openRequest(postId, uidOverride, startChecked=false){
         if(c && dmPolicyOf(uid)==='replied' && !canSendDmNow(c)){
           throw new Error('dm_waiting_for_reply');
         }
-        /* v15.3: through the server function; null = not on this server, the old way below */
+        /* through the server function; null = offline / demo account: a local request only */
         const viaServer=await cloudRequestChat(uid,text,newRowId());
         if(viaServer){
           c=viaServer.c;
           const m=viaServer.m;
           if(!c.msgs.some(x=>String(x.id)===String(m.id))) c.msgs.push(m);
         }else{
-          if(!c && cloudUserKeyIsReal(uid)) c=await cloudGetOrCreateChat(uid);
           if(!c){
             c={id:'c'+Date.now(), u:uid, unread:0, ts:Date.now(), msgs:[]};
             S.chats.push(c);
