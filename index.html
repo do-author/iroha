@@ -4062,7 +4062,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.11';
+const APP_VER='15.13';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4104,7 +4104,6 @@ const CLOUD={
   dmHistoryLoads:new Map(),
   initialSyncPromise:null,
   postsInitialLoading:false,
-  homeWarmShown:false,        /* home is showing the device snapshot until the first server load */
   /* Realtime (v14.11): changes held while a full reload runs, the DM channel and
      the channel of each open post-detail screen */
   rtQueue:[], rtSeq:0,
@@ -4679,7 +4678,6 @@ function cloudPrepareFastShell(){
   S.posts=S.posts.filter(p=>p.pending||p.failed);
   CLOUD.postsInitialLoading=true;
   S.chats=S.chats.filter(c=>c.cloud && (c.msgs||[]).some(m=>m.pending||m.failed));
-  CLOUD.homeWarmShown=false;
   S.notes={like:[],reply:[]};
 }
 
@@ -5581,8 +5579,7 @@ async function cloudApplyHomeRows(posts,loadProfiles){
   S.posts=[...localOutbox,...remotePosts].sort((a,b)=>b.ts-a.ts);
   CLOUD.feedDirty=false;
   CLOUD.postsInitialLoading=false;
-  CLOUD.homeWarmShown=false;
-  markLoaded('home');          /* the server snapshot has replaced the device one */
+  markLoaded('home');
   CLOUD.newPostRows=[];
 }
 
@@ -5740,8 +5737,7 @@ async function cloudSync(parts,opts={}){
   try{
     const sb=CLOUD.client, me=CLOUD.userId;
     const loadProfiles=cloudProfileLoader();
-    /* With a device snapshot already on screen there is nothing to paint early. */
-    const prioritizeHome=!!(P.home && opts.earlyPaint && S.tab==='home' && !CLOUD.homeWarmShown);
+    const prioritizeHome=!!(P.home && opts.earlyPaint && S.tab==='home');
     /* Cloud接続時はローカル専用BOT/DEMOユーザーも除外する。 */
     Object.keys(S.users).forEach(id=>{ if(id!=='me' && (S.users[id]?.demo || S.users[id]?.bot)) delete S.users[id]; });
 
@@ -6037,7 +6033,11 @@ function cloudDropPosts(ids){
   const authors=[...new Set(S.posts.filter(p=>g.has(String(p.id))).map(p=>p.u))];
   S.posts=S.posts.filter(p=>!g.has(String(p.id)));
   cloudQueuePostTotals(authors);   /* v14.32: their profile's post count */
-  g.forEach(id=>document.querySelectorAll(`.card[data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
+  /* v15.11 ②: a list scrolled down keeps the post in view where it is */
+  const cards=[...g].flatMap(id=>[...document.querySelectorAll(`.card[data-post="${CSS.escape(id)}"]`)]);
+  const anchors=[...new Set(cards.map(n=>n.closest('.scroll')).filter(Boolean))].map(sc=>scrollAnchorTake(sc,'.card[data-post]'));
+  cards.forEach(n=>n.remove());
+  anchors.forEach(scrollAnchorKeep);
   if($('#feed') && !$('#feed [data-post]')) quiet(()=>renderFeed(false));   /* the empty state */
   cloudRepaintSharedViews();
 }
@@ -7444,7 +7444,6 @@ function cloudRefreshOpenChat(cid){
         if(latest.length) c.ts=Math.max(c.ts||0,newestTs);
         const st=stRows[0];
         if(st){ c.pin=!!st.pinned; c.hidden=!!st.hidden; }
-        delete c._dmWarm;
         /* read: now that what is on screen is the server's, while it is still open */
         const open=!!$(`.screen[data-chat="${CSS.escape(key)}"]`);
         if(open && dmScreenVisible()){ c.unread=0; cloudMarkChatRead(c.id); }
@@ -7465,7 +7464,7 @@ document.addEventListener('visibilitychange',()=>{
   let any=false;
   $$('.screen[data-chat]').forEach(sc=>{
     const c=S.chats.find(x=>x.id===sc.dataset.chat);
-    if(!c || c._dmWarm || !(c.unread>0)) return;
+    if(!c || !isLoaded('chat:'+c.id) || !(c.unread>0)) return;   /* v15.11: not while its skeleton shows */
     c.unread=0; cloudMarkChatRead(c.id); any=true;
   });
   if(any){ chatSig=null; syncNavBadges(); if(S.tab==='chat') renderChatList(); }
@@ -8747,6 +8746,58 @@ function skelDone(host){
   if(REDUCED || host.querySelector('.empty')) return;
   host.classList.remove('skel-in'); void host.offsetWidth; host.classList.add('skel-in');
 }
+/* v15.11 ②: changing what a list shows without rebuilding it.
+   patchList: nodes are matched by key (data-pk); a node whose signature (data-ps) is
+   unchanged is kept as it is (a loaded image, a playing video); a new or changed item
+   gets a new node; nodes of items no longer there are removed; the order follows items.
+   scrollAnchorTake / scrollAnchorKeep: when the list is scrolled (not at its top),
+   the first item in view stays at the same height while things above it change.
+   At the top nothing is held, so what is added above shows up there. */
+function patchList(host,items,{key,sig,html}){
+  const old=new Map();
+  [...host.children].forEach(n=>{ if(n.dataset.pk!=null) old.set(n.dataset.pk,n); });
+  const had=old.size>0, created=[], keep=new Set();
+  const nodes=items.map(it=>{
+    const k=String(key(it)), sg=sig(it), n=old.get(k);
+    if(n && n.dataset.ps===sg && !keep.has(n)){ keep.add(n); return n; }
+    const fresh=el(html(it)); fresh.dataset.pk=k; fresh.dataset.ps=sg; created.push(fresh);
+    return fresh;
+  });
+  [...host.childNodes].forEach(n=>{ if(!keep.has(n)) n.remove(); });
+  let ref=host.firstChild;
+  for(const n of nodes){
+    if(n===ref){ ref=ref.nextSibling; continue; }
+    host.insertBefore(n,ref);
+  }
+  return {created,had};
+}
+function scrollAnchorTake(scroller,sel){
+  if(!scroller || scroller.scrollTop<=4) return null;
+  const top=scroller.getBoundingClientRect().top;
+  const c=[...scroller.querySelectorAll(sel)].filter(n=>n.getBoundingClientRect().bottom>top+1).slice(0,6)
+    .map(n=>({n,y:n.getBoundingClientRect().top}));
+  return c.length ? {scroller,c} : null;
+}
+function scrollAnchorKeep(a){
+  if(!a) return;
+  const hit=a.c.find(x=>x.n.isConnected);
+  if(!hit) return;
+  const d=hit.n.getBoundingClientRect().top-hit.y;
+  if(Math.abs(d)>0.5) a.scroller.scrollTop+=d;
+}
+/* a post card changes only for these; its like / reply numbers are written in place (syncCard) */
+function postCardSig(p){
+  const u=S.users[p.u]||{};
+  return JSON.stringify([p.t,!!p.arch,p.audience||'',!!p.filtered,!!p.pending,!!p.failed,
+    mediaListOf(p).map(m=>m.path||m.src||''),u.name,u.img||'',u.av,u.gender,S.media]);
+}
+/* the post cards of a profile list (someone's, or mine) */
+function patchPostCards(box,posts){
+  const {created}=patchList(box,posts,{key:p=>p.id, sig:postCardSig, html:p=>miniPost(p)});
+  created.forEach(n=>wireFeedMediaStability(n));
+  wireCarousels(document);
+  posts.forEach(syncCard);
+}
 /* Home's tabs: 新着 is Home itself; お気に入り / フォロー中 load on their own */
 function feedKey(f=S.filter){ return f==='new' ? 'home' : 'filter:'+f; }
 function feedReady(){ return isLoaded(feedKey()); }
@@ -8982,26 +9033,43 @@ function renderNotes(animate){
     });
     raf(()=>moveSeg(seg,$('#noteInd')));   /* widths change with the numbers */
   }
+  /* v15.11 ②: rows are matched by id; only new or changed rows are made, and a list
+     scrolled down keeps the row in view where it is (at the top, new rows show above) */
   let firstFresh=true;
-  const paint=()=>{
-    host.innerHTML = list.length ? list.map(n=>{
-      const v=noteText(n);
-      const fresh=noteFresh.has(n.id);
-      const newest=fresh&&firstFresh; if(fresh) firstFresh=false;
-      return `
+  const items=list.map(n=>{
+    const fresh=noteFresh.has(n.id);
+    const newest=fresh&&firstFresh; if(fresh) firstFresh=false;
+    return {n,fresh,newest};
+  });
+  const rowSig=({n,fresh,newest})=>{
+    const v=noteText(n), u=S.users[n.u]||{};
+    return JSON.stringify([v.t,v.s,fresh,newest,n.p||'',n.r||'',n.openUser||'',u.img||'',u.av||'']);
+  };
+  const rowHTML=({n,fresh,newest})=>{
+    const v=noteText(n);
+    return `
       <div class="row stagger${(n.p||n.openUser)?' tapable':''}${fresh?' fresh':''}"${n.p?` data-open="${n.p}"`:''}${(n.kind==='reply'||n.kind==='like')&&n.r?` data-open-reply="${escAttr(n.r)}"`:''}${n.openUser?` data-openuser="${escAttr(n.openUser)}"`:''}>
         <button class="av-tap" data-user="${n.u}" style="display:contents">${uav(n.u,48)}</button>
         <div class="row-main">
           <div class="row-t">${newest?'<span class="newchip">新着</span>':''}${esc(v.t)}</div>
-          <div class="row-s">${esc(v.s)}・<span class="time-s">${ago(n.ts)}</span></div>
+          <div class="row-s">${esc(v.s)}・<span class="time-s" data-ts="${n.ts}">${ago(n.ts)}</span></div>
         </div>
         <button class="p-more" data-note="${n.id}" aria-label="その他">${I.dots}</button>
-      </div>`;}).join('')
-      : LOAD_FAILED.has('notes') ? LOAD_FAIL_HTML
-      : `<div class="empty"><h3>お知らせはまだありません</h3><p>いいねや返信が届くと、ここに表示されます</p></div>`;
+      </div>`;
+  };
+  const paint=()=>{
+    const anchor=scrollAnchorTake($('#noteScroll'),'#noteList [data-pk]');
+    if(items.length){
+      const {created,had}=patchList(host,items,{key:x=>x.n.id, sig:rowSig, html:rowHTML});
+      if(had||q) created.forEach(r=>{ r.classList.add('in'); r.style.animation='none'; r.style.opacity='1'; r.style.transform='none'; });
+      else revealAll(host,0,q);
+      created.forEach(r=>r.addEventListener('pointerdown',e=>rippleAt(r,e)));
+    }else{
+      host.innerHTML = LOAD_FAILED.has('notes') ? LOAD_FAIL_HTML
+        : `<div class="empty"><h3>お知らせはまだありません</h3><p>いいねや返信が届くと、ここに表示されます</p></div>`;
+    }
     skelDone(host);
-    revealAll(host,0,q);
-    $$('.row',host).forEach(r=>r.addEventListener('pointerdown',e=>rippleAt(r,e)));
+    scrollAnchorKeep(anchor);
     host.onclick=e=>{
       const av=e.target.closest('[data-user]');
       if(av){ e.stopPropagation(); pushProfile(av.dataset.user); return; }
@@ -9119,6 +9187,8 @@ function paneMe(p){
 }
 function renderMe(){
   const host=$('#meBody'); if(!host) return;
+  /* v15.11 ②: the post list is kept and only what differs changes */
+  const prevList=$('#meList'), anchor=scrollAnchorTake($('#meScroll'),'#meList [data-pk]');
   const q=QUIET;
   const u=S.users.me;
   const mine=S.posts.filter(p=>p.u==='me');
@@ -9140,12 +9210,13 @@ function renderMe(){
       ${followCountsHTML(u,meLoading)}
     </div>
     <div class="utabs" id="meTabs">
-      <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿 <small id="meCountPosts">${meLoading?SK_NUM:mePostsTotal(mine)}</small></button>
+      <button class="utab${meTab==='posts'?' on':''}" data-ut="posts">投稿</button>
       <button class="utab${meTab==='media'?' on':''}" data-ut="media">画像・動画</button>
       <div class="uind" id="meInd"></div>
     </div>
     <div style="padding:6px 12px 0" id="meList"></div>
     <div class="search-foot" id="meFoot"></div>`;
+  if(prevList && prevList.dataset.tab===meTab && !meLoading) $('#meList').replaceWith(prevList);
   $('#editProf').onclick=()=>pushEdit();
   $('#meFavList').onclick=()=>{ haptic(5); pushFollowList('me','fav'); };
   $$('#meTabs .utab').forEach(b=>b.addEventListener('click',()=>{
@@ -9156,6 +9227,7 @@ function renderMe(){
     paintMeList(true);
   }));
   paintMeList();
+  scrollAnchorKeep(anchor);
   raf(()=>moveU($('#meTabs'),$('#meInd'),false));
 
   function paintMeList(){
@@ -9163,10 +9235,11 @@ function renderMe(){
     box.style.transition='none';
     box.style.opacity='1';
     box.style.transform='none';
+    box.dataset.tab=meTab;
     if(meLoading){ skelPaint(box, meTab==='media'?skelGridHTML():feedLoadingHTML()); ME_SHOWN=new Set(); paintMeFoot(); return; }
     if(meTab==='posts'){
-      box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
-        : LOAD_FAILED.has('me') ? LOAD_FAIL_HTML
+      if(mine.length) patchPostCards(box,mine);
+      else box.innerHTML = LOAD_FAILED.has('me') ? LOAD_FAIL_HTML
         : `<div class="empty"><h3>公開中の投稿はありません</h3><p>「＋」から、いまの気持ちを置いてみましょう</p></div>`;
     }else{
       box.innerHTML = profileMediaGridHTML(mine,'画像や動画を付けて投稿すると、ここに並びます');
@@ -9540,6 +9613,9 @@ function pushProfile(uid){
     const isMuted=!isBlocked && S.muted.includes(uid);
     const mine=isBlocked?[]:S.posts.filter(p=>p.u===uid && canSeePostAudience(p));
     const loading=profLoading();
+    /* v15.11 ②: the post list is kept and only what differs changes; a list scrolled
+       down keeps the post in view where it is */
+    const prevList=$('#pfList',body), anchor=scrollAnchorTake(body,'#pfList [data-pk]');
     body.innerHTML=`
       <div class="banner" style="${escAttr(bannerCSS(u))}"></div>
       <div class="prof under xprof">
@@ -9564,11 +9640,12 @@ function pushProfile(uid){
         </div>`}
       </div>
       <div class="utabs" id="pfTabs">
-        <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿 <small>${isBlocked?0:loading?SK_NUM:profilePostCount(u)}</small></button>
-        <button class="utab${profTab==='media'?' on':''}" data-ut="media">画像・動画 <small>${loading?SK_NUM:profileMediaItems(mine).length}</small></button>
+        <button class="utab${profTab==='posts'?' on':''}" data-ut="posts">投稿</button>
+        <button class="utab${profTab==='media'?' on':''}" data-ut="media">画像・動画</button>
         <div class="uind" id="pfInd"></div>
       </div>
       <div style="padding:6px 12px 40px" id="pfList"></div>`;
+    if(prevList && prevList.dataset.tab===profTab && !loading) $('#pfList',body).replaceWith(prevList);
 
     if(isMe){
       $('#editBtn',body).onclick=()=>pushEdit();
@@ -9630,6 +9707,7 @@ function pushProfile(uid){
       moveU($('#pfTabs',body),$('#pfInd',body)); paintList();
     }));
     paintList();
+    scrollAnchorKeep(anchor);
     raf(()=>moveU($('#pfTabs',body),$('#pfInd',body),false));
 
     function paintList(){
@@ -9637,6 +9715,7 @@ function pushProfile(uid){
       box.style.transition='none';
       box.style.opacity='1';
       box.style.transform='none';
+      box.dataset.tab=profTab;
       if(loading){ skelPaint(box, profTab==='media'?skelGridHTML():feedLoadingHTML()); return; }
       if(profTab==='media'){
         box.innerHTML = profileMediaGridHTML(mine, isMe?'画像や動画を付けて投稿すると、ここに並びます':'公開されると、ここに並びます');
@@ -9645,8 +9724,8 @@ function pushProfile(uid){
         skelDone(box);
         return;
       }
-      box.innerHTML = mine.length ? mine.map(p=>miniPost(p)).join('')
-        : `<div class="empty"><h3>公開中の投稿はありません</h3><p>公開されると、ここに並びます</p></div>`;
+      if(mine.length) patchPostCards(box,mine);
+      else box.innerHTML = `<div class="empty"><h3>公開中の投稿はありません</h3><p>公開されると、ここに並びます</p></div>`;
       skelDone(box);
       box.onclick=onPostClick;
       wireCarousels(document);
@@ -9872,12 +9951,10 @@ function attachNightSkyToChat(screen){
 
 function pushThread(cid){
   const c=S.chats.find(x=>x.id===cid); if(!c) return;
-  /* A warm-cache chat can be behind the server. Do not advance last_read_at to
-     "now" before the fresh page arrives, or unseen messages could be marked read.
-     cloudRefreshUI() will mark it read after the current server snapshot replaces it. */
-  /* v15.11: not loaded this launch yet: a skeleton, and nothing is marked read before the server answers */
+  /* v15.11: not loaded this launch yet: a skeleton, and nothing is marked read before
+     the server answers (cloudRefreshOpenChat marks it read then) */
   const needLoad=CLOUD.enabled && !!c.cloud && !isLoaded('chat:'+c.id);
-  if(!c._dmWarm && !needLoad){
+  if(!needLoad){
     c.unread=0;
     cloudMarkChatRead(c.id);
   }
@@ -12745,6 +12822,8 @@ function wireDmVideoPosters(root){
 function wireFeedMediaStability(root){
   if(!root) return;
   root.querySelectorAll('.feed-media-stable').forEach(box=>{
+    if(box.dataset.fmsWired) return;   /* v15.11: kept nodes are not wired twice */
+    box.dataset.fmsWired='1';
     const node=box.querySelector('img,video'); if(!node) return;
     const key=decodeURIComponent(box.dataset.feedMediaKey||'');
     const storeSize=()=>{
@@ -15551,6 +15630,7 @@ function prependFeedPosts(added){
   const fresh=list.filter(p=>ids.has(p.id) && !feed.querySelector(`[data-post="${CSS.escape(p.id)}"]`));
   if(!fresh.length) return;
   if(!feed.querySelector('[data-post]')){ quiet(()=>renderFeed(false)); return; }   /* empty state → normal render */
+  const anchor=scrollAnchorTake($('#feedScroll'),'#feed [data-post]');   /* v15.11 ② */
   for(const p of fresh){
     const i=list.indexOf(p);
     let before=null;
@@ -15563,6 +15643,7 @@ function prependFeedPosts(added){
   wireFeedVideoButtons(feed);
   wireFeedVideoAutoplay(feed);
   revealAll(feed,0,true);
+  scrollAnchorKeep(anchor);
 }
 async function refreshFeed(){
   if(CLOUD.enabled){
@@ -15741,7 +15822,7 @@ function meAppendPosts(page){
   if(!add.length) return;
   if(meTab==='posts'){
     if(box.querySelector('.empty')){ QUIET_renderMe(); return; }
-    box.insertAdjacentHTML('beforeend',add.map(p=>miniPost(p)).join(''));
+    add.forEach(p=>{ const n=el(miniPost(p)); n.dataset.pk=String(p.id); n.dataset.ps=postCardSig(p); box.appendChild(n); });
   }else{
     const tiles=searchMediaTilesHTML(add);
     const track=box.querySelector('.pgrid .mstrip-track');
