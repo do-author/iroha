@@ -918,9 +918,15 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .nav-ind{
   position:absolute; top:11px; height:48px; width:48px; border-radius:17px;
   background:var(--nav-pill); left:0;
-  transition:transform 520ms var(--spring), background-color var(--dur-3) var(--ease-out), width 380ms var(--ease-out);
+  /* v15.10: quicker glide (was 520ms spring) */
+  transition:transform 220ms var(--ease-out), background-color var(--dur-3) var(--ease-out), width 380ms var(--ease-out);
   will-change:transform;
 }
+/* v15.10: while the finger drags the box, it tracks the finger with no delay */
+.nav.following .nav-ind{transition:background-color var(--dur-3) var(--ease-out)}
+/* the pressed icon does not stay shrunk while the finger has moved elsewhere */
+.nav.following .navbtn:active{transform:none}
+@media (prefers-reduced-motion:reduce){ .nav-ind{transition:none} }
 
 .navbtn{
   position:relative; will-change:transform,opacity; height:100%; display:grid; place-items:center; color:var(--ink-2);
@@ -928,8 +934,8 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 }
 .navbtn svg{width:27px;height:27px}
 .navbtn:active{transform:scale(.86)}
-/* v15.10: a touch that starts on the bar never becomes a page scroll (iOS cancels the
-   tap when the finger moves a little); the bar handles the press itself (buildNav) */
+/* v15.10: a touch that starts on the bar never becomes a page scroll; the bar follows
+   the finger itself (buildNav) */
 .nav{touch-action:none}
 .navbtn.on{color:var(--nav-pill-ink)}
 .navbtn .bdg{
@@ -8563,26 +8569,74 @@ function buildNav(){
   </div>
   <button class="fab" id="fab" aria-label="投稿する"><span class="fab-core">${I.plus}</span></button>`;
 
-  /* v15.10: the tab touched first is the tab opened when the finger lifts, even if the
-     finger moved meanwhile (iOS used to treat a small move as a scroll and drop the tap).
+  /* v15.10: the bar follows the finger, like the iOS 26 tab bar.
+     - Touching a tab glides the selection box to it at once.
+     - Moving sideways while pressed: the box follows the finger and the tab under it is chosen.
+     - Lifting opens the chosen tab.
+     - Dragging far above the bar (more than NAV_CANCEL px over its top) cancels, like iOS
+       buttons: the box goes back to the open tab, and coming back resumes the choice.
+     A touch that starts on the bar never scrolls the page (.nav{touch-action:none}).
      click stays for the keyboard; the click that follows a handled touch is ignored. */
-  const nav=$('#nav');
-  let pressTab=null, pressId=null, pressDoneAt=0;
+  const nav=$('#nav'), ind=$('#navInd');
+  const NAV_CANCEL=70;
+  let press=null, pressDoneAt=0;
+  const tabBtns=()=>$$('#nav .navbtn');
+  const nearestTab=x=>{
+    let best=null, bd=Infinity;
+    tabBtns().forEach(b=>{ const r=b.getBoundingClientRect(), d=Math.abs(r.left+r.width/2-x); if(d<bd){ bd=d; best=b; } });
+    return best;
+  };
+  const showPick=tab=>tabBtns().forEach(b=>b.classList.toggle('on', b.dataset.tab===tab));
+  const indAt=x=>{
+    const n=nav.getBoundingClientRect(), w=ind.offsetWidth||48;
+    ind.style.transform=`translate3d(${x-n.left-w/2}px,0,0)`;
+  };
+  const follow=x=>{
+    const bs=tabBtns().map(b=>b.getBoundingClientRect());
+    const lo=bs[0].left+bs[0].width/2, hi=bs[bs.length-1].left+bs[bs.length-1].width/2;
+    indAt(Math.min(hi,Math.max(lo,x)));
+  };
   nav.addEventListener('pointerdown',e=>{
     const b=e.target instanceof Element ? e.target.closest('.navbtn') : null;
     if(!b || !e.isPrimary || e.button!==0) return;
-    pressTab=b.dataset.tab; pressId=e.pointerId;
+    press={id:e.pointerId, x0:e.clientX, tab:b.dataset.tab, moved:false, out:false};
+    showPick(press.tab);
+    const r=b.getBoundingClientRect(); indAt(r.left+r.width/2);
   });
+  window.addEventListener('pointermove',e=>{
+    if(!press || e.pointerId!==press.id) return;
+    const out=e.clientY < nav.getBoundingClientRect().top-NAV_CANCEL;
+    if(out!==press.out){
+      press.out=out;
+      if(out){ nav.classList.remove('following'); moveNavInd(true); syncNavBadges(); return; }
+    }
+    if(out) return;
+    if(!press.moved && Math.abs(e.clientX-press.x0)<6) return;
+    press.moved=true;
+    nav.classList.add('following');
+    follow(e.clientX);
+    const b=nearestTab(e.clientX);
+    if(b){
+      if(b.dataset.tab!==press.tab){ press.tab=b.dataset.tab; haptic(4); }
+      showPick(press.tab);
+    }
+  },true);
   const release=e=>{
-    if(pressTab===null || e.pointerId!==pressId) return;
-    const tab=pressTab; pressTab=null; pressId=null;
-    if(e.type!=='pointerup') return;
+    if(!press || e.pointerId!==press.id) return;
+    const p=press; press=null;
+    nav.classList.remove('following');
+    if(e.type!=='pointerup' || p.out){ moveNavInd(true); syncNavBadges(); return; }
     pressDoneAt=Date.now();
-    haptic(6); goTab(tab);
+    if(p.tab===S.tab){
+      moveNavInd(true); syncNavBadges();
+      if(!p.moved){ haptic(6); goTab(p.tab); }   /* a plain tap on the open tab scrolls it to the top, as before */
+      return;
+    }
+    haptic(6); goTab(p.tab);
   };
   window.addEventListener('pointerup',release,true);
   window.addEventListener('pointercancel',release,true);
-  $$('#nav .navbtn').forEach(b=>{
+  tabBtns().forEach(b=>{
     b.addEventListener('click',()=>{
       if(Date.now()-pressDoneAt<800) return;
       haptic(6); goTab(b.dataset.tab);
