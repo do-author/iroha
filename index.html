@@ -4065,7 +4065,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.5';
+const APP_VER='15.6';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4144,6 +4144,9 @@ function cloudUserKeyIsReal(uid){
 }
 function cloudErr(where,err){
   console.error('[iroha cloud]',where,err);
+  /* v15.6: every failure shown to the person is also kept, by its short name only, in the
+     hidden panel's error log (errLogAdd). try: never let the log stop the toast. */
+  try{ errLogAdd(where,err); }catch(_){}
   if(!document.getElementById('app')) return;
   const text=String(err?.message||err||'');
   /* v14.40: refused because my account is suspended (sql/moderation-2-suspend.sql).
@@ -6734,6 +6737,19 @@ const AUDIT_KEY='iroha:debug:sync';
 const AUDIT={run:null,log:[],timer:0,
   auto:(()=>{ try{ return localStorage.getItem(AUDIT_KEY)==='1'; }catch(_){ return false; } })()};
 const AUDIT_DM_MAX=20, AUDIT_POST_MAX=60;
+/* v15.5: the error log for the hidden panel. Only the error's short name (cloudErrName:
+   code + constraint / error name), where it happened and when; the newest 20, kept on
+   this device so it is still there after a reload. Nothing is sent anywhere.
+   v15.6: every cloudErr() call adds to it (where = cloudErr's first argument). */
+const ERRLOG_KEY='iroha:debug:errors', ERRLOG_MAX=20;
+function errLogRead(){
+  try{ const a=JSON.parse(localStorage.getItem(ERRLOG_KEY)||'[]'); return Array.isArray(a)?a:[]; }catch(_){ return []; }
+}
+function errLogAdd(where,err){
+  const list=[{at:Date.now(),where:String(where||''),name:cloudErrName(err)},...errLogRead()].slice(0,ERRLOG_MAX);
+  try{ localStorage.setItem(ERRLOG_KEY,JSON.stringify(list)); }catch(_){}
+  auditPaint();
+}
 
 function auditOnScreen(node){
   const r=node.getBoundingClientRect(), h=innerHeight||800;
@@ -7019,7 +7035,7 @@ function auditPanelToggle(){
       auditPaint(); toast('リアルタイムの記録は、次にアプリを開いたときから切り替わります'); return;
     }
     if(what==='copy'){
-      const text=JSON.stringify({ver:APP_VER,log:AUDIT.log.slice(0,5)},null,1);
+      const text=JSON.stringify({ver:APP_VER,log:AUDIT.log.slice(0,5),errors:errLogRead()},null,1);
       try{ await navigator.clipboard.writeText(text); toast('コピーしました'); }
       catch(_){ toast('コピーできませんでした'); }
     }
@@ -7033,15 +7049,20 @@ function auditPaint(){
   const r=p.querySelector('[data-ap="rt"]'); if(r) r.textContent=`リアルタイムの記録: ${rt?'オン':'オフ'}${rt!==RT_DEBUG?'（次から）':''}`;
   const body=p.querySelector('.ap-body'); if(!body) return;
   const last=AUDIT.log[0];
+  const errs=errLogRead();
+  const errHTML=errs.length
+    ? `<div class="ap-hist">最近のエラー<br>${errs.slice(0,10).map(x=>`${esc(new Date(x.at).toLocaleString())} ${esc(x.where)}：<span class="ap-ng">${esc(x.name)}</span>`).join('<br>')}</div>`
+    : '';
   const sum=res=>`${new Date(res.at).toLocaleTimeString()} ${esc(res.trigger)}：<span class="${res.diffs.length?'ap-ng':'ap-ok'}">ずれ ${res.diffs.length}件</span>（${res.ms}ms）`;
-  if(!last){ body.innerHTML=`<p class="ap-note">「今すぐ確かめる」で、いま開いている画面のデータをサーバーと比べます。</p>`; return; }
+  if(!last){ body.innerHTML=`<p class="ap-note">「今すぐ確かめる」で、いま開いている画面のデータをサーバーと比べます。</p>${errHTML}`; return; }
   const checked=Object.entries(last.checked).map(([k,v])=>`${esc(k)} ${esc(String(v))}`).join('・');
   body.innerHTML=`<p class="ap-sum">${sum(last)}</p>
     <p class="ap-note">確かめた数：${checked||'なし'}</p>
     ${last.notes.map(x=>`<p class="ap-note">${esc(x)}</p>`).join('')}
     ${last.diffs.map(d=>`<div class="ap-row"><b>${esc(d.area)}</b>　${esc(d.what)}<br>
       対象：${esc(d.id)}<br>端末：${esc(d.here)}　／　サーバー：${esc(d.server)}</div>`).join('')}
-    ${AUDIT.log.length>1?`<div class="ap-hist">これまで<br>${AUDIT.log.slice(1).map(x=>sum(x)).join('<br>')}</div>`:''}`;
+    ${AUDIT.log.length>1?`<div class="ap-hist">これまで<br>${AUDIT.log.slice(1).map(x=>sum(x)).join('<br>')}</div>`:''}
+    ${errHTML}`;
 }
 /* 5 taps on the version label within 2 s open / close the panel.
    pointerup, not click: iOS does not send click for a plain span. */
@@ -7938,11 +7959,22 @@ function resetRequestedPostsForRestart(){
   S.posts.forEach(p=>{ p.req=false; });
   savePrefs();
 }
+/* v15.6: the 「話す」 button always reads 「話す」 (no 「済み」 state), like the message
+   button of common social apps; whether a request was sent shows in the DM itself.
+   The requested marker is still kept (openRequest uses it while a request is on its way). */
 function syncRequestButtons(pid,requested){
   document.querySelectorAll(`[data-talk="${String(pid)}"]`).forEach(btn=>{
-    btn.classList.toggle('done',!!requested);
-    btn.innerHTML=I.reply+(requested?'済み':'話す');
+    btn.classList.remove('done');
+    btn.innerHTML=I.reply+'話す';
   });
+}
+/* v15.6: 「話す」 on a post: a conversation with that person already there opens it
+   (same as the profile's DM button); otherwise the request sheet opens as before. */
+function talkFromPost(pid){
+  const p=S.posts.find(x=>x.id===pid);
+  const c=p && p.u!=='me' ? chatWith(p.u) : null;
+  if(c){ haptic(5); pushThread(c.id); return; }
+  openRequest(pid);
 }
 function clearRequestedForUser(uid){
   const ids=new Set(S.posts.filter(p=>p.u===uid).map(p=>String(p.id)));
@@ -8721,7 +8753,7 @@ function postCard(p, opts={}){
               <button class="act${p.liked?' liked':''}" data-like="${p.id}">
                 <span class="hb">${I.heart}<span class="burst">${burstDots()}</span></span><span class="num">${p.likes}</span>
               </button>
-              ${p.u==='me'?'':`<button class="talkbtn${p.req?' done':''}" data-talk="${p.id}">${I.reply}${p.req?'済み':'話す'}</button>`}
+              ${p.u==='me'?'':`<button class="talkbtn" data-talk="${p.id}">${I.reply}話す</button>`}
             </div>`}
       </div>
     </div>
@@ -8844,7 +8876,7 @@ function onPostClick(e){
   const like=e.target.closest('[data-like]');
   if(like){ toggleLike(like.dataset.like, like); return; }
   const talk=e.target.closest('[data-talk]');
-  if(talk){ openRequest(talk.dataset.talk); return; }
+  if(talk){ talkFromPost(talk.dataset.talk); return; }
   const more=e.target.closest('[data-more]');
   if(more){ openPostMenu(more.dataset.more); return; }
   const rep=e.target.closest('[data-reply]');
@@ -9847,7 +9879,9 @@ function pushThread(cid){
   $('#thHead',s).onclick=()=>pushProfile(c.u);
   $('#thMore',s).onclick=()=>openMenu([
     {t:'プロフィールを見る', fn:()=>pushProfile(c.u)},
-    {t:'通知をオフにする', fn:()=>toast('通知をオフにしました')},
+    /* HIDDEN-UNTIL-REAL (v15.6): 「通知をオフにする」 was a placeholder (toast only, nothing changed).
+       Put it back here when per-chat notification muting really exists:
+       {t:'通知をオフにする', fn:()=>toast('通知をオフにしました')}, */
     {t:'ブロックする', danger:true, fn:()=>confirmBlock(c.u)},
     {t:'報告する', danger:true, fn:()=>openReportSheet({kind:'user', id:cloudKey(c.u), uid:c.u, label:(S.users[c.u]?.name||'この相手')})}
   ]);
@@ -10394,7 +10428,7 @@ function pushPostDetail(pid){
           <button class="who" data-user="${u.id}" style="text-align:left">
             <b>${esc(u.name)}${genderTag(u)}</b><span data-ts="${p.ts}">${ago(p.ts)}</span>
           </button>
-          ${p.u==='me'?'':`<button class="talkbtn${p.req?' done':''}" data-talk="${p.id}">${I.reply}${p.req?'済み':'話す'}</button>`}
+          ${p.u==='me'?'':`<button class="talkbtn" data-talk="${p.id}">${I.reply}話す</button>`}
         </div>
         <p class="pd-body">${esc(p.t)}</p>
         ${mediaGroupHTML(mediaListOf(p),{owner:p.u,postFiltered:!!p.filtered,feedStable:true,inlineVideo:true})}
@@ -10437,7 +10471,7 @@ function pushPostDetail(pid){
     const us=e.target.closest('button[data-user]');
     if(us){ pushProfile(us.dataset.user); return; }
     const tk=e.target.closest('button[data-talk]');
-    if(tk){ openRequest(tk.dataset.talk); }
+    if(tk){ talkFromPost(tk.dataset.talk); }
   });
 
   /* like — kept in sync with the feed card */
@@ -10906,7 +10940,10 @@ function openReplyMenu(ref, after){
   const {r}=f;
   haptic(6);
   const u=S.users[r.u]||{name:'このユーザー'};
-  const items=[{t:'この返信をシェア', fn:()=>toast('リンクをコピーしました')}];
+  /* HIDDEN-UNTIL-REAL (v15.6): 「この返信をシェア」 was a placeholder (toast only, no link copied).
+     Put it back as the first item when sharing really exists:
+     {t:'この返信をシェア', fn:()=>toast('リンクをコピーしました')} */
+  const items=[];
   if(r.u==='me'){
     items.push(
       {t:'返信を削除', danger:true, fn:async()=>{
@@ -12027,9 +12064,10 @@ function pushEdit(){
         toast('このユーザーIDは他のユーザーが使用しています');
       }else{
         cloudErr('profile',e);
-        /* v15.5: show which error refused the save (code + constraint / error name), so the
-           cause can be seen on an iPhone without a console. Not over a specific held message. */
-        if(Date.now()>=TOAST_HOLD_UNTIL) toast(`プロフィールを保存できませんでした（${cloudErrName(e)}）`,{hold:6000});
+        /* v15.5: a plain Japanese message; which error refused the save (code + constraint /
+           error name) is kept in the hidden panel's log (by cloudErr above, since v15.6),
+           not shown in the toast. Not over a specific held message. */
+        if(Date.now()>=TOAST_HOLD_UNTIL) toast('プロフィールを保存できませんでした。あとでもう一度お試しください',{hold:2600});
       }
     }finally{
       if(saveBtn.isConnected) saveBtn.disabled=false;
@@ -14765,7 +14803,10 @@ function openPostMenu(pid){
   const p=S.posts.find(x=>x.id===pid); if(!p) return;
   haptic(6);
   const u=S.users[p.u];
-  const items=[{t:'この投稿をシェア', fn:()=>toast('リンクをコピーしました')}];
+  /* HIDDEN-UNTIL-REAL (v15.6): 「この投稿をシェア」 was a placeholder (toast only, no link copied).
+     Put it back as the first item when sharing really exists:
+     {t:'この投稿をシェア', fn:()=>toast('リンクをコピーしました')} */
+  const items=[];
 
   if(p.u==='me'){
     items.push(
