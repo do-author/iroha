@@ -880,18 +880,6 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
   transition:transform var(--dur-2) var(--spring), background-color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out);
 }
 .talkbtn:active{transform:scale(.92); background:var(--field)}
-.talkbtn.done{
-  border-color:#E1E2E5;
-  background:#F1F2F4;
-  color:#777B82;
-  box-shadow:none;
-}
-[data-theme="dark"] .talkbtn.done{
-  border-color:#343434;
-  background:#242424;
-  color:#A8A8AA;
-  box-shadow:none;
-}
 
 /* entrance stagger */
 .stagger{opacity:0; transform:translate3d(0,16px,0)}
@@ -3257,20 +3245,6 @@ html[data-theme="night"] body,
 
 
 
-/* ============================================================
-   test1 — talk button done state
-   Changed enough to read as completed, without turning white.
-   NIGHT theme only.
-   ============================================================ */
-[data-theme="night"] .talkbtn.done{
-  background:rgba(198,191,219,.10) !important;
-  border-color:rgba(225,220,238,.16) !important;
-  color:#B5AEC2 !important;
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.025) !important;
-}
-[data-theme="night"] .talkbtn.done:active{
-  background:rgba(198,191,219,.13) !important;
-}
 
 
 
@@ -4070,7 +4044,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.7';
+const APP_VER='15.8';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -4179,7 +4153,9 @@ function cloudErr(where,err){
     /* v15.7: withdrawal (sql/withdraw-1-account.sql) */
     ['account_deleted','このアカウントは退会済みです'],
     ['deletion_not_cancellable','退会を取り消せる期間を過ぎています'],
-    ['official_account','公式アカウントは退会できません']
+    ['official_account','公式アカウントは退会できません'],
+    /* v15.8: profiles accept only the listed columns from the app (sql/harden-6-profile-lock.sql) */
+    ['profile_locked','この項目は変更できません']
   ];
   const hit=HARDEN_TOASTS.find(([k])=>text.includes(k));
   if(hit){ toast(hit[1],{hold:2600}); return; }
@@ -8059,7 +8035,6 @@ function resetRequestedPostsForRestart(){
    The requested marker is still kept (openRequest uses it while a request is on its way). */
 function syncRequestButtons(pid,requested){
   document.querySelectorAll(`[data-talk="${String(pid)}"]`).forEach(btn=>{
-    btn.classList.remove('done');
     btn.innerHTML=I.reply+'話す';
   });
 }
@@ -14735,7 +14710,6 @@ function openRequest(postId, uidOverride, startChecked=false){
     /* Visible state is 「話す」 and no conversation exists: discard an old local marker. */
     unmarkPostRequested(p.id);
   }
-  if(p && (p.req||isPostRequested(p.id))){ toast('すでに話しかけています'); return; }
   if(uid==='me'){ toast('自分自身とは会話できません'); return; }
   if(S.blocked.includes(uid)){ toast('ブロック中の相手には話しかけられません'); return; }
 
@@ -16224,44 +16198,27 @@ async function boot(){
         }
       }
 
-      /* One source of truth:
-         - no profiles row         -> start screen
-         - profiles.is_active=true -> normal start
-         - profiles.is_active=false-> start screen (withdrawn, UUID stays) */
-      const needsSetup=!existingProfile || existingProfile.is_active===false;
+      /* One source of truth: no profiles row -> start screen; otherwise a normal start.
+         v15.8: an inactive profile is no longer reactivated here. Withdrawing and
+         withdrawn accounts are handled above, and the app cannot change is_active
+         (sql/harden-6-profile-lock.sql). */
+      const needsSetup=!existingProfile;
 
       if(needsSetup){
-        /* A truly new profiles row gets a fresh random avatar colour here.
-           Reactivating an existing/withdrawn profile keeps its previous colour. */
-        if(!existingProfile){
-          S.users.me.av=pickFreshAvatar();
-          S.users.me.img=null;
-          S.users.me.banner=null;
-        }else if(existingProfile.is_active===false){
-          /* The profile UUID is intentionally reused after account deletion.
-             「話す」履歴は新しく始めたアカウントへ持ち越さない。 */
-          resetRequestedPostsForRestart();
-        }
+        /* A truly new profiles row gets a fresh random avatar colour here. */
+        S.users.me.av=pickFreshAvatar();
+        S.users.me.img=null;
+        S.users.me.banner=null;
 
-        /* v15.1: a returning (withdrawn) account that already has a birthday is not asked again */
-        let askBirth=true;
-        if(existingProfile && existingSession){
-          try{
-            const q=await cloudClient().from('user_birthdates').select('user_id').eq('user_id',existingSession.user.id);
-            if(!q.error && (q.data||[]).length) askBirth=false;
-          }catch(_){}
-        }
         hideAppLoader(0);
-        firstSetup=await openFirstSetup({...(existingProfile||{}), askBirth});
+        firstSetup=await openFirstSetup({askBirth:true});
         if(firstSetup.birth) CLOUD.pendingBirth=firstSetup.birth;
         if(firstSetup.consent) CLOUD.pendingConsent=firstSetup.consent;
         showAppLoader('接続しています',0);
 
         /* A truly new profile is created only after the user presses a start button. */
-        if(!existingProfile){
-          S.users.me.name=firstSetup.name;
-          S.users.me.gender=firstSetup.gender;
-        }
+        S.users.me.name=firstSetup.name;
+        S.users.me.gender=firstSetup.gender;
       }
     }catch(e){
       console.warn('[iroha cloud] profile/start check',e);
@@ -16272,29 +16229,8 @@ async function boot(){
   const cloudOK=await cloudInit();
 
   if(firstSetup && cloudOK){
-    const u=S.users.me;
-
-    if(existingProfile){
-      /* Withdrawn profile: keep the same profiles.id and simply reactivate it.
-         Skip preserves its old name/gender; normal start applies the chosen values. */
-      const next=firstSetup.skipped
-        ? {...u,isActive:true}
-        : {...u,name:firstSetup.name,gender:firstSetup.gender,isActive:true};
-
-      try{
-        /* v15.1: the server lets a profile become active only with a birthday aged 15+ */
-        await cloudSavePendingConsent();
-        if(CLOUD.pendingBirth){ await cloudSaveBirthdate(CLOUD.pendingBirth); CLOUD.pendingBirth=null; }
-        if(!firstSetup.skipped) await cloudSaveProfile(next);
-        await cloudSetProfileActive(true);
-        Object.assign(u,next);
-      }catch(e){
-        cloudErr('restart profile',e);
-      }
-    }else{
-      /* cloudInit/cloudEnsureProfile just created this profile after the user started. */
-      u.isActive=true;
-    }
+    /* cloudInit/cloudEnsureProfile just created this profile after the user started. */
+    S.users.me.isActive=true;
   }
 
   if(firstSetup?.layer?.isConnected) firstSetup.layer.remove();
