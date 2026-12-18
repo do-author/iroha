@@ -4105,7 +4105,6 @@ const CLOUD={
   initialSyncPromise:null,
   postsInitialLoading:false,
   homeWarmShown:false,        /* home is showing the device snapshot until the first server load */
-  homeWarmCacheTimer:null,
   /* Realtime (v14.11): changes held while a full reload runs, the DM channel and
      the channel of each open post-detail screen */
   rtQueue:[], rtSeq:0,
@@ -4125,8 +4124,7 @@ const CLOUD={
      replyText: bodies of replies the 通知 tab shows but S.posts does not hold. */
   goneReplies:new Set(), goneLikes:new Set(), replyText:new Map(),
   dmPeer:new Map(),
-  notesRefreshing:0,
-  dmWarmCacheTimer:null
+  notesRefreshing:0
 };
 function cloudConfigured(){
   return /^https:\/\/.+\.supabase\.co\/?$/.test(SUPABASE_URL)
@@ -4659,228 +4657,22 @@ async function cloudLoadOlderDm(c,th){
   return job;
 }
 
-const DM_WARM_CACHE_VERSION=1;
-const DM_WARM_CACHE_MAX_CHATS=20;
-const DM_WARM_CACHE_MESSAGES=DM_PAGE_SIZE;
-function dmWarmCacheKey(){
-  return CLOUD.userId ? `iroha:dm-warm:v${DM_WARM_CACHE_VERSION}:${CLOUD.userId}` : '';
-}
-function dmWarmMediaForCache(media){
-  if(!media || typeof media!=='object') return null;
-  const out={};
-  for(const k of ['kind','bucket','path','name','dur']){
-    if(media[k]!==undefined && media[k]!==null) out[k]=media[k];
-  }
-  /* Never persist blob/data URLs or expiring private signed URLs. */
-  if(!out.bucket && typeof media.src==='string' && /^https?:/i.test(media.src)) out.src=media.src;
-  return Object.keys(out).length?out:null;
-}
-function dmWarmUserForCache(u){
-  if(!u) return null;
-  return {
-    id:u.id,cloudId:u.cloudId||u.id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
-    av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
-    isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
-    fav:!!u.fav
-  };
-}
-function cloudSaveDmWarmCache(){
-  if(!CLOUD.enabled || !CLOUD.userId) return;
-  const key=dmWarmCacheKey(); if(!key) return;
-  try{
-    const chats=S.chats
-      .filter(c=>c?.cloud && !c.hidden)
-      .slice()
-      .sort((a,b)=>(b.pin?1:0)-(a.pin?1:0) || (b.ts||0)-(a.ts||0))
-      .slice(0,DM_WARM_CACHE_MAX_CHATS)
-      .map(c=>({
-        id:c.id,u:c.u,unread:Number(c.unread)||0,ts:Number(c.ts)||0,pin:!!c.pin,hidden:!!c.hidden,cloud:true,
-        _dmHasMore:c._dmHasMore!==false,
-        msgs:(c.msgs||[]).slice(-DM_WARM_CACHE_MESSAGES).map(m=>({
-          id:m.id,me:!!m.me,t:m.t||'',sys:!!m.sys,media:dmWarmMediaForCache(m.media),
-          ts:Number(m.ts)||0,_createdAt:m._createdAt||null,cloud:true
-        }))
-      }));
-    const peerIds=[...new Set(chats.map(c=>c.u).filter(Boolean))];
-    const users={};
-    peerIds.forEach(id=>{ const u=dmWarmUserForCache(S.users[id]); if(u) users[id]=u; });
-    localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),users,chats}));
-  }catch(e){
-    console.warn('[iroha cache] dm save',e);
-  }
-}
-function scheduleDmWarmCacheSave(){
-  if(!CLOUD.enabled) return;
-  clearTimeout(CLOUD.dmWarmCacheTimer);
-  CLOUD.dmWarmCacheTimer=setTimeout(()=>{
-    CLOUD.dmWarmCacheTimer=null;
-    cloudSaveDmWarmCache();
-  },120);
-}
-function cloudRestoreDmWarmCache(){
-  if(!CLOUD.enabled || !CLOUD.userId) return false;
-  const key=dmWarmCacheKey(); if(!key) return false;
-  try{
-    const data=JSON.parse(localStorage.getItem(key)||'null');
-    if(!data || !Array.isArray(data.chats) || !data.users || typeof data.users!=='object') return false;
-    for(const [id,u] of Object.entries(data.users)){
-      if(!id || id==='me' || !u) continue;
-      S.users[id]={
-        id,cloudId:u.cloudId||id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
-        av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
-        isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
-        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:false,_dmWarm:true
-      };
-    }
-    const pendingByChat=new Map(
-      S.chats.map(c=>[String(c.id),(c.msgs||[]).filter(m=>m.pending||m.failed)])
-    );
-    S.chats=data.chats.map(raw=>{
-      const cachedMsgs=(raw.msgs||[]).map(m=>({
-        id:m.id,me:!!m.me,t:m.t||'',sys:!!m.sys,media:m.media?{...m.media}:null,
-        ts:Number(m.ts)||0,_createdAt:m._createdAt||null,cloud:true,_dmWarm:true
-      }));
-      const ids=new Set(cachedMsgs.map(m=>String(m.id)));
-      const pending=(pendingByChat.get(String(raw.id))||[]).filter(m=>!ids.has(String(m.id)));
-      return {
-        id:raw.id,u:raw.u,unread:Number(raw.unread)||0,ts:Number(raw.ts)||0,pin:!!raw.pin,hidden:!!raw.hidden,
-        msgs:[...cachedMsgs,...pending].sort((a,b)=>(a.ts||0)-(b.ts||0)),cloud:true,
-        _dmHasMore:raw._dmHasMore!==false,_dmWarm:true
-      };
-    }).filter(c=>c.id && c.u && S.users[c.u]);
-    chatSig=null;
-    return S.chats.length>0;
-  }catch(e){
-    console.warn('[iroha cache] dm restore',e);
-    return false;
-  }
-}
+/* v15.11: the home and DM warm caches (kept on the device to show the last launch's
+   posts and DMs at once) are no longer saved or shown: every screen starts with a
+   skeleton and this launch's server load (LOADED). A device may still hold them from
+   an older build; withdrawal removes them. */
 function cloudClearDmWarmCache(){
-  const key=dmWarmCacheKey();
-  if(!key) return;
-  try{ localStorage.removeItem(key); }catch(_){}
-}
-/* ---------- home warm cache (v14.9) ----------
-   The newest posts of the last server snapshot, kept on the device so the home
-   feed can be painted at once on the next launch. The server snapshot replaces
-   it as soon as it arrives. Only public-bucket media is kept, as bucket/path:
-   never blob/data URLs or expiring signed URLs. */
-const HOME_WARM_CACHE_VERSION=1;
-const HOME_WARM_CACHE_POSTS=40;
-const HOME_WARM_CACHE_REPLIES=20;
-function homeWarmCacheKey(){
-  return CLOUD.userId ? `iroha:home-warm:v${HOME_WARM_CACHE_VERSION}:${CLOUD.userId}` : '';
-}
-function homeWarmMediaForCache(list){
-  return (list||[]).map(m=>{
-    if(!m || m.bucket!=='iroha-public' || typeof m.path!=='string' || !m.path) return null;
-    const out={};
-    for(const k of ['kind','bucket','path','name','dur','w','h']){
-      if(m[k]!==undefined && m[k]!==null) out[k]=m[k];
-    }
-    return out;
-  }).filter(Boolean);
-}
-function homeWarmMediaFromCache(list){
-  return (Array.isArray(list)?list:[]).map(m=>{
-    if(!m || m.bucket!=='iroha-public' || typeof m.path!=='string' || !m.path) return null;
-    const {data}=CLOUD.client.storage.from('iroha-public').getPublicUrl(m.path);
-    return {...m,src:data.publicUrl};
-  }).filter(Boolean);
-}
-function cloudSaveHomeWarmCache(){
-  if(!CLOUD.enabled || !CLOUD.userId) return;
-  const key=homeWarmCacheKey(); if(!key) return;
-  try{
-    const posts=S.posts
-      .filter(p=>p?.cloud && p.id && !p.pending && !p.failed && !p.profileOnly && !p._priorityShell)
-      .slice()
-      .sort((a,b)=>(b.ts||0)-(a.ts||0))
-      .slice(0,HOME_WARM_CACHE_POSTS)
-      .map(p=>({
-        id:p.id,u:p.u,t:p.t||'',tag:p.tag||'hitorigoto',filtered:!!p.filtered,audience:p.audience||'',
-        ts:Number(p.ts)||0,likes:Number(p.likes)||0,replies:Number(p.replies)||0,liked:!!p.liked,arch:!!p.arch,
-        media:homeWarmMediaForCache(mediaListOf(p)),
-        rep:(p.rep||[]).filter(r=>r?.cloud && r.id).slice(-HOME_WARM_CACHE_REPLIES).map(r=>({
-          id:r.id,u:r.u,t:r.t||'',to:r.to||null,pr:r.pr||null,ts:Number(r.ts)||0,likes:Number(r.likes)||0,liked:!!r.liked,
-          media:homeWarmMediaForCache(mediaListOf(r))
-        }))
-      }));
-    const ids=new Set();
-    posts.forEach(p=>{ ids.add(p.u); p.rep.forEach(r=>{ ids.add(r.u); if(r.to) ids.add(r.to); }); });
-    ids.delete('me');
-    const users={};
-    ids.forEach(id=>{
-      const u=S.users[id], c=dmWarmUserForCache(u);
-      if(c) users[id]={...c,following:!!u.following,followsMe:!!u.followsMe};
-    });
-    localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),users,posts}));
-  }catch(e){
-    console.warn('[iroha cache] home save',e);
-  }
-}
-function scheduleHomeWarmCacheSave(){
-  if(!CLOUD.enabled) return;
-  clearTimeout(CLOUD.homeWarmCacheTimer);
-  CLOUD.homeWarmCacheTimer=setTimeout(()=>{
-    CLOUD.homeWarmCacheTimer=null;
-    cloudSaveHomeWarmCache();
-  },300);
-}
-function cloudRestoreHomeWarmCache(){
-  if(!CLOUD.enabled || !CLOUD.userId) return false;
-  const key=homeWarmCacheKey(); if(!key) return false;
-  try{
-    const data=JSON.parse(localStorage.getItem(key)||'null');
-    if(!data || !Array.isArray(data.posts) || !data.users || typeof data.users!=='object') return false;
-    for(const [id,u] of Object.entries(data.users)){
-      if(!id || id==='me' || !u) continue;
-      const known=S.users[id];   /* the DM warm cache may already have restored this person */
-      if(known){ known.following=!!u.following; known.followsMe=!!u.followsMe; continue; }
-      S.users[id]={
-        id,cloudId:u.cloudId||id,name:u.name||'このユーザー',handle:u.handle||'',bio:u.bio||'',
-        av:u.av||'stone',gender:u.gender||'secret',img:u.img||null,banner:u.banner||null,
-        isActive:u.isActive!==false,dmPolicy:u.dmPolicy||'all',official:!!u.official,
-        posts:0,replies:0,talks:0,fav:!!u.fav,favMe:false,
-        following:!!u.following,followsMe:!!u.followsMe
-      };
-    }
-    const outbox=S.posts.filter(p=>p.pending||p.failed);
-    const outboxIds=new Set(outbox.map(p=>p.id));
-    const cached=data.posts.filter(p=>p && p.id && p.u && !outboxIds.has(p.id)).map(p=>{
-      const post={
-        id:p.id,u:p.u,t:String(p.t||''),tag:p.tag||'hitorigoto',filtered:!!p.filtered,
-        audience:['followers','friends'].includes(p.audience)?p.audience:'',
-        ts:Number(p.ts)||0,likes:Number(p.likes)||0,replies:Number(p.replies)||0,liked:!!p.liked,
-        req:isPostRequested(p.id),arch:!!p.arch,cloud:true,
-        rep:(Array.isArray(p.rep)?p.rep:[]).filter(r=>r && r.id && r.u).map(r=>{
-          const rr={id:r.id,u:r.u,t:String(r.t||''),to:r.to||null,pr:r.pr||null,ts:Number(r.ts)||0,
-            likes:Number(r.likes)||0,liked:!!r.liked,cloud:true};
-          setMediaList(rr,homeWarmMediaFromCache(r.media));
-          return rr;
-        })
-      };
-      setMediaList(post,homeWarmMediaFromCache(p.media));
-      return post;
-    });
-    if(!cached.length) return false;
-    S.posts=[...outbox,...cached].sort((a,b)=>(b.ts||0)-(a.ts||0));
-    return true;
-  }catch(e){
-    console.warn('[iroha cache] home restore',e);
-    return false;
-  }
+  if(!CLOUD.userId) return;
+  try{ localStorage.removeItem(`iroha:dm-warm:v1:${CLOUD.userId}`); }catch(_){}
 }
 function cloudClearHomeWarmCache(){
-  const key=homeWarmCacheKey();
-  if(!key) return;
-  try{ localStorage.removeItem(key); }catch(_){}
+  if(!CLOUD.userId) return;
+  try{ localStorage.removeItem(`iroha:home-warm:v1:${CLOUD.userId}`); }catch(_){}
 }
 
 function cloudPrepareFastShell(){
   /* v15.11: every screen starts empty and shows its skeleton until this launch's
-     first server load (LOADED). What the device kept from the last launch (the home
-     and DM warm caches) is no longer shown; it is still saved. */
+     first server load (LOADED). */
   Object.keys(S.users).forEach(id=>{
     if(id!=='me' && (S.users[id]?.demo || S.users[id]?.bot)) delete S.users[id];
   });
@@ -5792,7 +5584,6 @@ async function cloudApplyHomeRows(posts,loadProfiles){
   CLOUD.homeWarmShown=false;
   markLoaded('home');          /* the server snapshot has replaced the device one */
   CLOUD.newPostRows=[];
-  scheduleHomeWarmCacheSave();
 }
 
 /* ---- dm ---- */
@@ -5868,7 +5659,6 @@ async function cloudApplyDmRows({chats,states},loadProfiles){
   });
   await attachMediaLists('message', cloudChats.flatMap(c=>c.msgs||[]), m=>m.id);
   S.chats=cloudChats;
-  scheduleDmWarmCacheSave();
   /* v15.11: each chat's newest page and the DM list are now this launch's */
   cloudChats.forEach(c=>markLoaded('chat:'+c.id));
   const firstList=!LOADED.has('chats')||LOAD_FAILED.has('chats');
@@ -6040,7 +5830,6 @@ function cloudRefreshUI(refreshFeed=true){
     });
     syncNavBadges();
   });
-  scheduleDmWarmCacheSave();
 }
 /* v14.34: the parts asked for within 260 ms run as one sync */
 function cloudScheduleSync(parts){
@@ -6250,7 +6039,6 @@ function cloudDropPosts(ids){
   cloudQueuePostTotals(authors);   /* v14.32: their profile's post count */
   g.forEach(id=>document.querySelectorAll(`.card[data-post="${CSS.escape(id)}"]`).forEach(n=>n.remove()));
   if($('#feed') && !$('#feed [data-post]')) quiet(()=>renderFeed(false));   /* the empty state */
-  scheduleHomeWarmCacheSave();
   cloudRepaintSharedViews();
 }
 /* The 「新しい投稿 n件」 button above Home. The count follows the chosen chip
@@ -9311,7 +9099,6 @@ function renderChatList(instant=false){
     });
     holdMenu(r, ()=>openChatMenu(r.dataset.chat));
   });
-  scheduleDmWarmCacheSave();
 }
 
 /* =========================================================
