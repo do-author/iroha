@@ -946,6 +946,8 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 /* v15.10: a touch that starts on the bar never becomes a page scroll (iOS cancels the
    tap when the finger moves a little); the bar handles the press itself (buildNav) */
 .nav{touch-action:none}
+/* v15.13: the same for the 通知 いいね / 返信 switch (paneBell) */
+#noteSeg{touch-action:none}
 .navbtn.on{color:var(--nav-pill-ink)}
 .navbtn .bdg{
   position:absolute; top:11px; right:calc(50% - 24px);
@@ -4984,40 +4986,6 @@ function cloudReplyLikeIndex(rows){
   const busy=cloudBusyReplyLikes();
   return id=>{ const k=String(id); return busy.get(k) || {likes:count.get(k)||0, liked:mine.has(k)}; };
 }
-/* v14.32: someone's post count on their profile is the server's total (the posts I
-   may see, archived ones left out), fetched when the profile opens or is pulled.
-   Background reloads count only their own snapshot (u.posts) and leave it alone. */
-function profilePostCount(u){
-  if(!u) return 0;
-  if(u.id==='me') return mePostsTotal(S.posts.filter(p=>p.u==='me'));
-  return CLOUD.enabled && u.postsTotal!=null ? u.postsTotal : (u.posts||0);
-}
-/* their posts changed here (a post gone, a new one loaded): ask for the total again,
-   for people whose total is known, and write it into their open profiles */
-const POST_TOTALS={want:new Set(),timer:0};
-function cloudQueuePostTotals(uids){
-  if(!CLOUD.enabled) return;
-  const now=Date.now();
-  (uids||[]).forEach(uid=>{
-    const u=S.users[uid];
-    if(u && uid!=='me' && u.postsTotal!=null && now-(u.postsTotalAt||0)>3000) POST_TOTALS.want.add(uid);
-  });
-  if(!POST_TOTALS.want.size || POST_TOTALS.timer) return;
-  POST_TOTALS.timer=setTimeout(async()=>{
-    POST_TOTALS.timer=0;
-    const list=[...POST_TOTALS.want]; POST_TOTALS.want.clear();
-    await cloudMapLimit(list,4,async uid=>{
-      const cid=cloudKey(uid), u=S.users[uid]; if(!cid || !u) return;
-      try{
-        u.postsTotal=await cloudCount(CLOUD.client.from('posts').select('id',{count:'exact',head:true}).eq('author_id',cid).eq('archived',false));
-        u.postsTotalAt=Date.now();
-        if(S.blocked.includes(uid)) return;
-        document.querySelectorAll(`.screen.xprof-screen[data-owner="${CSS.escape(uid)}"] #pfTabs [data-ut="posts"] small`)
-          .forEach(x=>{ x.textContent=u.postsTotal; });
-      }catch(e){ console.warn('[iroha cloud] post total',e); }
-    });
-  },500);
-}
 
 /* Supabaseの定期確認で、実データが変わっていないならDOMを作り直さない。 */
 function cloudViewSignature(){
@@ -6032,7 +6000,6 @@ function cloudDropPosts(ids){
   const g=new Set(ids.map(String));
   const authors=[...new Set(S.posts.filter(p=>g.has(String(p.id))).map(p=>p.u))];
   S.posts=S.posts.filter(p=>!g.has(String(p.id)));
-  cloudQueuePostTotals(authors);   /* v14.32: their profile's post count */
   /* v15.11 ②: a list scrolled down keeps the post in view where it is */
   const cards=[...g].flatMap(id=>[...document.querySelectorAll(`.card[data-post="${CSS.escape(id)}"]`)]);
   const anchors=[...new Set(cards.map(n=>n.closest('.scroll')).filter(Boolean))].map(sc=>scrollAnchorTake(sc,'.card[data-post]'));
@@ -6662,20 +6629,16 @@ async function auditOpenPosts(add){
 async function auditProfiles(add,note){
   const sb=CLOUD.client;
   const targets=[];
-  if(S.tab==='me' && $('#meBody')) targets.push({uid:'me',root:$('#meBody'),postsEl:$('#meCountPosts')});
+  if(S.tab==='me' && $('#meBody')) targets.push({uid:'me',root:$('#meBody')});
   $$('.screen.xprof-screen').forEach(s=>{
-    if(s.isConnected && s.dataset.owner) targets.push({uid:s.dataset.owner,root:s,postsEl:s.querySelector('#pfTabs [data-ut="posts"] small')});
+    if(s.isConnected && s.dataset.owner) targets.push({uid:s.dataset.owner,root:s});
   });
   let n=0;
-  for(const {uid,root,postsEl} of targets){
+  for(const {uid,root} of targets){
     const cid=cloudKey(uid);
     if(!cid || !cloudUserKeyIsReal(uid) || S.blocked.includes(uid)) continue;
-    const isMe=uid==='me';
-    let pq=sb.from('posts').select('id',{count:'exact',head:true}).eq('author_id',cid);
-    if(!isMe) pq=pq.eq('archived',false);
-    const [prof,posts,following,followers]=await Promise.all([
+    const [prof,following,followers]=await Promise.all([
       cloudRows(sb.from('profiles').select('id,name,handle,bio').eq('id',cid)),
-      auditCount(pq),
       auditCount(sb.from('follows').select('follower_id',{count:'exact',head:true}).eq('follower_id',cid)),
       auditCount(sb.from('follows').select('followee_id',{count:'exact',head:true}).eq('followee_id',cid))
     ]);
@@ -6688,8 +6651,6 @@ async function auditProfiles(add,note){
       if((u.handle||'')!==(pr.handle||'')) add(who,'ユーザーID',u.handle,pr.handle);
       if((u.bio||'')!==(pr.bio||'')) add(who,'自己紹介',u.bio,pr.bio);
     }
-    const shown=auditNum(postsEl?.textContent);
-    if(shown!==null && shown!==posts) add(who,'投稿数（画面）',shown,posts);
     const fo=auditNum(root.querySelector('.follow-counts [data-fl="following"] b')?.textContent);
     const fe=auditNum(root.querySelector('.follow-counts [data-fl="followers"] b')?.textContent);
     let followDiff=false;
@@ -8769,7 +8730,13 @@ function patchList(host,items,{key,sig,html}){
     if(n===ref){ ref=ref.nextSibling; continue; }
     host.insertBefore(n,ref);
   }
-  return {created,had};
+  return {created,had,nodes};
+}
+/* the nodes patchList made: shown at once when the list was already there (or
+   quietly), or with the usual entrance on a first paint */
+function patchReveal(host,{created,had},q){
+  if(had||q) created.forEach(n=>{ n.classList.add('in'); n.style.animation='none'; n.style.opacity='1'; n.style.transform='none'; });
+  else revealAll(host,0,q);
 }
 function scrollAnchorTake(scroller,sel){
   if(!scroller || scroller.scrollTop<=4) return null;
@@ -8793,10 +8760,10 @@ function postCardSig(p){
 }
 /* the post cards of a profile list (someone's, or mine) */
 function patchPostCards(box,posts){
-  const {created}=patchList(box,posts,{key:p=>p.id, sig:postCardSig, html:p=>miniPost(p)});
+  const {created,nodes}=patchList(box,posts,{key:p=>p.id, sig:postCardSig, html:p=>miniPost(p)});
   created.forEach(n=>wireFeedMediaStability(n));
   wireCarousels(document);
-  posts.forEach(syncCard);
+  nodes.forEach((n,i)=>syncCardNode(n,posts[i]));
 }
 /* Home's tabs: 新着 is Home itself; お気に入り / フォロー中 load on their own */
 function feedKey(f=S.filter){ return f==='new' ? 'home' : 'filter:'+f; }
@@ -8826,12 +8793,23 @@ function renderFeed(animate){
     /* v15.11: a skeleton until this tab's first load (my posts still being sent stay on top) */
     const ready=feedReady();
     if(!ready) feed.dataset.skel='1';
-    feed.innerHTML = !ready
+    /* v15.13 ③: cards are matched by post; only new or changed cards are made (the
+       others keep their loaded pictures and playing videos), numbers are written in
+       place, and on the same tab a feed scrolled down keeps the post in view where it is */
+    const view=S.filter+'|'+S.mediaFilter, sameView=feed.dataset.view===view;
+    feed.dataset.view=view;
+    const anchor=sameView ? scrollAnchorTake($('#feedScroll'),'#feed [data-pk]') : null;
+    let res=null;
+    if(ready && list.length){
+      const idx=new Map(list.map((p,i)=>[p.id,i]));
+      res=patchList(feed,list,{key:p=>p.id, sig:postCardSig,
+        html:p=>postCard(p,{mediaPriority:idx.get(p.id)<6?'high':'low',feedStable:true})});
+      res.nodes.forEach((n,i)=>syncCardNode(n,list[i]));
+    }
+    else feed.innerHTML = !ready
       ? list.filter(p=>p.pending||p.failed).map(p=>postCard(p,{feedStable:true})).join('')+feedLoadingHTML()
       : !list.length && LOAD_FAILED.has(feedKey())
         ? LOAD_FAIL_HTML
-      : list.length
-        ? list.map((p,i)=>postCard(p,{mediaPriority:i<6?'high':'low',feedStable:true})).join('')
         : `<div class="empty"><h3>${(S.filter==='fav'?'お気に入りの人の':S.filter==='following'?'フォロー中の人の':'')+(S.mediaFilter==='image'?'画像・動画の':S.mediaFilter==='audio'?'音声の':'')+'投稿はまだありません'}</h3>
            <p>${S.filter==='fav'?'プロフィールからお気に入りに登録すると、ここに投稿がまとまります':'最初のひとことを置いてみませんか'}</p></div>`;
     if(ready) skelDone(feed);
@@ -8840,7 +8818,8 @@ function renderFeed(animate){
     wireCarousels(document);
     wireFeedVideoButtons(feed);
     wireFeedVideoAutoplay(feed);
-    revealAll(feed,0,q);
+    if(res) patchReveal(feed,res,q); else revealAll(feed,0,q);
+    scrollAnchorKeep(anchor);
     if(!q && typeof navMorph!=='undefined') navMorph.refresh();
     paintNewPostsButton();
   }
@@ -8980,15 +8959,38 @@ function paneBell(p){
     </header>
     <div class="scroll flush" id="noteScroll"><div id="noteList"></div></div>`;
   $('.js-settings',p).onclick=()=>pushSettings();
-  $$('.segbtn',p).forEach(b=>b.addEventListener('click',()=>{
+  /* v15.13: like the bottom tabs (buildNav), the side touched first opens when the finger
+     lifts, even if the finger moved meanwhile (iOS dropped the tap on a small move).
+     click stays for the keyboard; the click that follows a handled touch is ignored. */
+  const pickSeg=b=>{
     if(noteSeg===b.dataset.seg) return;
     haptic(6); noteSeg=b.dataset.seg; openNoteSegment(noteSeg);
     $$('.segbtn',p).forEach(x=>x.classList.toggle('on',x===b));
     moveSeg($('#noteSeg',p),$('#noteInd',p));
     quiet(()=>renderNotes(false));   /* switch instantly — no fade/slide/stagger */
+  };
+  let segPress=null, segPid=null, segDoneAt=0;
+  $('#noteSeg',p).addEventListener('pointerdown',e=>{
+    const b=e.target instanceof Element ? e.target.closest('.segbtn') : null;
+    if(!b || !e.isPrimary || e.button!==0) return;
+    segPress=b; segPid=e.pointerId;
+  });
+  const segRelease=e=>{
+    if(!segPress || e.pointerId!==segPid) return;
+    const b=segPress; segPress=null; segPid=null;
+    if(e.type!=='pointerup') return;
+    segDoneAt=Date.now();
+    pickSeg(b);
+  };
+  window.addEventListener('pointerup',segRelease,true);
+  window.addEventListener('pointercancel',segRelease,true);
+  $$('.segbtn',p).forEach(b=>b.addEventListener('click',()=>{
+    if(Date.now()-segDoneAt<800) return;
+    pickSeg(b);
   }));
   wireScroll($('#noteScroll',p), $('#bellBar',p));
-  attachPTR($('#noteScroll',p), p, refreshNotes);
+  /* v15.13: followTarget — see attachPTR */
+  attachPTR($('#noteScroll',p), p, refreshNotes, {followTarget:true});
 
   
   openNoteSegment(noteSeg);
@@ -9060,10 +9062,9 @@ function renderNotes(animate){
   const paint=()=>{
     const anchor=scrollAnchorTake($('#noteScroll'),'#noteList [data-pk]');
     if(items.length){
-      const {created,had}=patchList(host,items,{key:x=>x.n.id, sig:rowSig, html:rowHTML});
-      if(had||q) created.forEach(r=>{ r.classList.add('in'); r.style.animation='none'; r.style.opacity='1'; r.style.transform='none'; });
-      else revealAll(host,0,q);
-      created.forEach(r=>r.addEventListener('pointerdown',e=>rippleAt(r,e)));
+      const res=patchList(host,items,{key:x=>x.n.id, sig:rowSig, html:rowHTML});
+      patchReveal(host,res,q);
+      res.created.forEach(r=>r.addEventListener('pointerdown',e=>rippleAt(r,e)));
     }else{
       host.innerHTML = LOAD_FAILED.has('notes') ? LOAD_FAIL_HTML
         : `<div class="empty"><h3>お知らせはまだありません</h3><p>いいねや返信が届くと、ここに表示されます</p></div>`;
@@ -9129,35 +9130,41 @@ function renderChatList(instant=false){
   const sig=list.map(c=>c.id+':'+c.unread+':'+c.msgs.length+':'+(c.pin?1:0)).join(',');
   if(sig===chatSig && host.childElementCount) return;
   chatSig=sig;
-  host.innerHTML = list.length ? list.map(c=>{
-    const u=S.users[c.u], last=c.msgs[c.msgs.length-1];
-    const preview = last ? (last.sys ? dmSystemText(c,last)
+  /* v15.13 ③: rows are matched by chat; only new or changed rows are made, a chat with
+     a new message moves to its place, and a list scrolled down keeps the row in view */
+  const preview=c=>{
+    const last=c.msgs[c.msgs.length-1];
+    return last ? (last.sys ? dmSystemText(c,last)
       : last.media && !last.t ? MEDIA_LABEL[last.media.kind]+'を送信しました' : last.t) : '';
+  };
+  const rowSig=c=>{ const u=S.users[c.u]; return JSON.stringify([u.name,u.img||'',u.av,u.gender,!!u.bot,!!u.demo,preview(c),c.unread||0,!!c.pin,c.ts]); };
+  const rowHTML=c=>{
+    const u=S.users[c.u];
     return `<div class="row stagger" data-chat="${c.id}">
       <button class="avhit" data-user="${c.u}" aria-label="${esc(u.name)}のプロフィール">${uav(c.u,52)}</button>
       <div class="row-main">
         <div class="row-t">${c.pin?`<span class="pinmark">${I.pin}</span>`:''}${esc(u.name)}${genderTag(u)}${accountTag(u)}</div>
-        <div class="row-s">${esc(preview)}</div>
+        <div class="row-s">${esc(preview(c))}</div>
       </div>
       <div class="row-r">
         <span class="time-s" data-ts="${c.ts}">${ago(c.ts)}</span>
         ${c.unread?`<span class="unread">${c.unread}</span>`:''}
       </div>
-    </div>`;}).join('')
-    : (!qq && LOAD_FAILED.has('chats')) ? LOAD_FAIL_HTML
-    : `<div class="empty"><h3>${qq?'見つかりませんでした':'会話はまだありません'}</h3><p>${qq?'別のことばで探してみてください':'気になる投稿から「話す」を押すと、ここに会話が並びます'}</p></div>`;
-  skelDone(host);
-  if(instant){
-    $$('.stagger',host).forEach(n=>{
-      n.classList.add('in');
-      n.style.animation='none';
-      n.style.opacity='1';
-      n.style.transform='none';
-    });
+    </div>`;
+  };
+  const anchor=scrollAnchorTake($('#chatScroll'),'#chatList [data-pk]');
+  let created=[];
+  if(list.length){
+    const res=patchList(host,list,{key:c=>c.id, sig:rowSig, html:rowHTML});
+    created=res.created;
+    patchReveal(host,res,q||instant);
   }else{
-    revealAll(host,0,q);
+    host.innerHTML = (!qq && LOAD_FAILED.has('chats')) ? LOAD_FAIL_HTML
+      : `<div class="empty"><h3>${qq?'見つかりませんでした':'会話はまだありません'}</h3><p>${qq?'別のことばで探してみてください':'気になる投稿から「話す」を押すと、ここに会話が並びます'}</p></div>`;
   }
-  $$('.row[data-chat]',host).forEach(r=>{
+  skelDone(host);
+  scrollAnchorKeep(anchor);
+  created.forEach(r=>{
     r.addEventListener('pointerdown',e=>rippleAt(r,e));
     r.addEventListener('click',e=>{
       const av=e.target.closest('[data-user]');
@@ -9740,7 +9747,7 @@ function pushProfile(uid){
     const profileSig=()=>{
       const x=S.users[uid]||u;
       return JSON.stringify([x.name,x.handle,x.bio,x.av,x.gender,x.img||'',x.banner||'',x.isActive!==false,
-        !!x.following,!!x.followsMe,!!x.fav,x.postsTotal??null,
+        !!x.following,!!x.followsMe,!!x.fav,
         followListUids(uid,'following').length,followListUids(uid,'followers').length,
         S.posts.filter(p=>p.u===uid).map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])]);
     };
@@ -9796,15 +9803,12 @@ async function cloudRefreshFollowRows(uid){
 async function cloudRefreshProfile(uid){
   const sb=CLOUD.client, me=CLOUD.userId, cid=cloudKey(uid);
   if(!cid) return;
-  const [profRows,followRows,postRows,postTotal]=await Promise.all([
+  const [profRows,followRows,postRows]=await Promise.all([
     cloudRows(sb.from('profiles').select('*').eq('id',cid)),
     cloudRowsOptional(sb.from('follows').select('follower_id,followee_id').or(`follower_id.eq.${cid},followee_id.eq.${cid}`)),
-    cloudRows(sb.from('posts').select('*').eq('author_id',cid).order('created_at',{ascending:false}).limit(100)),
-    /* v14.32: the post count is the server's total, not what happened to be loaded */
-    cloudCount(sb.from('posts').select('id',{count:'exact',head:true}).eq('author_id',cid).eq('archived',false))
+    cloudRows(sb.from('posts').select('*').eq('author_id',cid).order('created_at',{ascending:false}).limit(100))
   ]);
   const u=S.users[uid];
-  if(u){ u.postsTotal=postTotal; u.postsTotalAt=Date.now(); }
   const pr=profRows[0];
   if(u && pr){
     Object.assign(u,{name:pr.name,handle:pr.handle,bio:pr.bio||'',av:pr.av||'stone',gender:pr.gender||'secret',
@@ -11278,16 +11282,18 @@ function openReplyCompose(p, toReply, done){
 /* keep a feed card's counters in step with the detail screen */
 function syncCard(p){
   /* v14.35: only what differs is written, so it can be called on every check */
+  document.querySelectorAll(`[data-post="${p.id}"],[data-mini="${p.id}"]`).forEach(card=>syncCardNode(card,p));
+}
+/* v15.13: the same for one card already in hand (lists patched in place) */
+function syncCardNode(card,p){
   const likes=String(p.likes??0), replies=String(p.replies??0), liked=!!p.liked;
-  document.querySelectorAll(`[data-post="${p.id}"],[data-mini="${p.id}"]`).forEach(card=>{
-    const lk=card.querySelector('[data-like]');
-    if(lk){
-      if(lk.classList.contains('liked')!==liked) lk.classList.toggle('liked',liked);
-      const n=lk.querySelector('.num'); if(n && n.textContent!==likes) n.textContent=likes;
-    }
-    const rp=card.querySelector('[data-reply]');
-    if(rp){ const t=rp.querySelector('.num'); if(t && t.textContent!==replies) t.textContent=replies; }
-  });
+  const lk=card.querySelector('[data-like]');
+  if(lk){
+    if(lk.classList.contains('liked')!==liked) lk.classList.toggle('liked',liked);
+    const n=lk.querySelector('.num'); if(n && n.textContent!==likes) n.textContent=likes;
+  }
+  const rp=card.querySelector('[data-reply]');
+  if(rp){ const t=rp.querySelector('.num'); if(t && t.textContent!==replies) t.textContent=replies; }
 }
 
 
@@ -15356,7 +15362,12 @@ function openCompose(){
 const PTR_ICON='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><g class="arc"><path d="M12 4.4a7.6 7.6 0 107.4 9.3"/><path d="M19.6 4.6v4.6h-4.6"/></g></svg>';
 
 const PTR_TIMEOUT_MS=10000;
-function attachPTR(scroller, root, onRefresh){
+/* v15.13 followTarget: the rest of a pull is listened to on the element the finger first
+   touched. When that element is replaced while the finger is down (a list repainted by a
+   notification arriving), the browser keeps sending the touch to the old, detached
+   element, so listeners on the scroller never heard the move or the release and the
+   list stayed pulled down. */
+function attachPTR(scroller, root, onRefresh, {followTarget=false}={}){
   if(!scroller||!root||scroller.dataset.ptr) return;
   scroller.dataset.ptr='1';
   const ind=el(`<div class="ptr"><div class="ptr-ring">${PTR_ICON}</div></div>`);
@@ -15377,9 +15388,21 @@ function attachPTR(scroller, root, onRefresh){
     sx=t.clientX; sy=t.clientY; axis=''; pulling=true; dist=0;
     startedOnStrip=!!e.target.closest('.mstrip,.chiprow');   /* sideways-scrolling rows: wait for the axis decision */
     scroller.style.transition='none';
+    if(followTarget){
+      const tgt=e.target;
+      const end=()=>{
+        tgt.removeEventListener('touchmove',onMove);
+        tgt.removeEventListener('touchend',end);
+        tgt.removeEventListener('touchcancel',end);
+        release();
+      };
+      tgt.addEventListener('touchmove',onMove,{passive:false});
+      tgt.addEventListener('touchend',end);
+      tgt.addEventListener('touchcancel',end);
+    }
   },{passive:true});
 
-  scroller.addEventListener('touchmove',e=>{
+  const onMove=e=>{
     if(!pulling || e.touches.length!==1) return;
     const t=e.touches[0];
     const dx=t.clientX-sx, dy=t.clientY-sy;
@@ -15416,7 +15439,8 @@ function attachPTR(scroller, root, onRefresh){
     ring.style.opacity=p;
     ring.style.transform=`scale(${(0.5+0.5*p).toFixed(3)}) rotate(${(p*270).toFixed(0)}deg)`;
     ring.classList.toggle('ready', dist>=TH);
-  },{passive:false});
+  };
+  scroller.addEventListener('touchmove',e=>{ if(!followTarget) onMove(e); },{passive:false});
 
   const release=()=>{
     if(!pulling){ startedOnStrip=false; return; }
@@ -15424,8 +15448,8 @@ function attachPTR(scroller, root, onRefresh){
     scroller.style.transition='';
     if(dist>=TH) run(); else settle();
   };
-  scroller.addEventListener('touchend',release);
-  scroller.addEventListener('touchcancel',release);
+  scroller.addEventListener('touchend',()=>{ if(!followTarget) release(); });
+  scroller.addEventListener('touchcancel',()=>{ if(!followTarget) release(); });
 
   function settle(){
     scroller.style.transform='';
@@ -15538,7 +15562,6 @@ async function cloudAddPostRows(rows){
   S.posts=S.posts.filter(x=>!(x.profileOnly && fresh.some(p=>p.id===x.id)));
   S.posts.unshift(...fresh);
   S.posts.sort((a,b)=>(b.ts||0)-(a.ts||0));
-  cloudQueuePostTotals([...new Set(added.map(p=>p.u))]);   /* v14.32: their profile's post count */
   return fresh;
 }
 /* Posts already on screen: drop the ones that were deleted (or are no longer
@@ -15706,18 +15729,11 @@ async function refreshMe(){
    - opening the me tab shows what is here at once and fetches the newest page again
      (not again within 5 s); pull-to-refresh always fetches it
    - scrolling near the bottom loads the next 30 older ones (the 画像・動画 tab too)
-   - 投稿 N is the total from the server
    Posts added here are profileOnly, so they never go into the Home feed. */
 const ME_PAGE=30;
-const ME_FEED={cursor:null,done:false,loading:false,failed:false,total:null,totalBase:0,syncedAt:0,sync:null};
+const ME_FEED={cursor:null,done:false,loading:false,failed:false,syncedAt:0,sync:null};
 let ME_SHOWN=new Set();   /* post ids the me list has on screen, so a later page only adds new ones */
 function meCloudPosts(){ return S.posts.filter(p=>p.u==='me' && p.cloud && !p.pending && !p.failed); }
-/* the server total, kept right while I post or delete: the count at fetch time
-   minus what was loaded then, plus what is loaded now */
-function mePostsTotal(mine){
-  if(!CLOUD.enabled || ME_FEED.total==null) return mine.length;
-  return mine.length + Math.max(0, ME_FEED.total - ME_FEED.totalBase);
-}
 async function cloudFetchMyPostsPage(before){
   let qb=CLOUD.client.from('posts').select('*').eq('author_id',CLOUD.userId)
     .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(ME_PAGE);
@@ -15745,17 +15761,12 @@ function cloudRefreshMePosts({force=false,quiet=false}={}){
   if(ME_FEED.sync) return ME_FEED.sync;
   if(!force && Date.now()-ME_FEED.syncedAt<5000) return Promise.resolve();   /* tab tapped again right away */
   const sig=()=>JSON.stringify(S.posts.filter(p=>p.u==='me')
-    .map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||''])
-    .concat([[mePostsTotal(S.posts.filter(p=>p.u==='me'))]]));
+    .map(p=>[p.id,p.t,p.likes,p.replies,!!p.liked,!!p.arch,p.audience||'']));
   const before=sig();
   ME_FEED.sync=(async()=>{
     if(CLOUD.initialSyncPromise) await CLOUD.initialSyncPromise;   /* v15.11: my follow counts come with it */
-    const sb=CLOUD.client, me=CLOUD.userId;
-    const [rows,countRes]=await Promise.all([
-      cloudFetchMyPostsPage(null),
-      sb.from('posts').select('id',{count:'exact',head:true}).eq('author_id',me)
-    ]);
-    if(countRes.error) throw countRes.error;
+    const sb=CLOUD.client;
+    const rows=await cloudFetchMyPostsPage(null);
     const got=new Set(rows.map(r=>r.id));
     const full=rows.length>=ME_PAGE;
     const oldestMs=full ? new Date(rows[rows.length-1].created_at).getTime() : 0;
@@ -15775,9 +15786,6 @@ function cloudRefreshMePosts({force=false,quiet=false}={}){
     }
     meSetCursor(rows);
     if(!full) ME_FEED.done=true;
-    ME_FEED.total=countRes.count??null;
-    ME_FEED.totalBase=meCloudPosts().length;
-    if(S.users.me) S.users.me.posts=ME_FEED.total??S.users.me.posts;
   })()
     .then(()=>{
       const first=!LOADED.has('me')||LOAD_FAILED.has('me');
@@ -15800,10 +15808,7 @@ async function cloudLoadOlderMePosts(){
   ME_FEED.loading=true; paintMeFoot();
   try{
     const rows=await cloudFetchMyPostsPage(ME_FEED.cursor);
-    const had=meCloudPosts().length;
     const page=await cloudAddMyPostRows(rows);
-    /* the ones just loaded were already in the server total */
-    ME_FEED.totalBase+=Math.max(0, meCloudPosts().length-had);
     meSetCursor(rows);
     if(rows.length<ME_PAGE) ME_FEED.done=true;
     ME_FEED.loading=false;
@@ -15832,7 +15837,6 @@ function meAppendPosts(page){
   add.forEach(p=>ME_SHOWN.add(String(p.id)));
   wireCarousels(box);
   wireFeedMediaStability(box);
-  const c=$('#meCountPosts'); if(c) c.textContent=mePostsTotal(S.posts.filter(p=>p.u==='me'));
 }
 function paintMeFoot(){
   const foot=$('#meFoot'); if(!foot) return;
