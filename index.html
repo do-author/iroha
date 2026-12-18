@@ -2046,7 +2046,7 @@ input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none}
 .crop-bar button{font-size:15px; font-weight:800; padding:8px 6px; color:#F5F3EF; white-space:nowrap;
   transition:transform var(--dur-2) var(--spring), opacity var(--dur-1) linear}
 .crop-bar button:active{transform:scale(.92); opacity:.6}
-.crop-bar .go{color:var(--accent)}
+.crop-bar .go{color:#fff}   /* v15.5: white on the dark bar (the accent was dark and hard to read in some themes) */
 .crop-stagewrap{flex:1 1 auto; display:grid; place-items:center; padding:0 16px; min-height:0}
 .crop-stage{
   position:relative; overflow:hidden; touch-action:none; cursor:grab;
@@ -7717,11 +7717,14 @@ function uav(uid, size, fallbackKey){
   
 /* header background: uploaded image, else a wash built from the chosen colour */
   
+/* Plain CSS (not HTML-escaped): used as-is in style.cssText, and through escAttr()
+   inside a style="…" attribute. v15.5: the url("…") quotes used to end that attribute
+   early, so a saved banner never showed on the profile screens. */
 function bannerCSS(u){
   const safeBanner = safeAssetUrl(u.banner, { allowLocal: true });
 
   if(safeBanner) {
-    return `background-image:url("${escAttr(safeBanner)}")`;
+    return `background-image:url("${safeBanner.replace(/["\\]/g,'\\$&')}")`;
   }
 
   const c = AV_COLORS[u.av] || AV_COLORS.stone;
@@ -9092,7 +9095,7 @@ function renderMe(){
   const mine=S.posts.filter(p=>p.u==='me');
   if(meTab!=='posts' && meTab!=='media') meTab='posts';
   host.innerHTML=`
-    <div class="banner" style="${bannerCSS(u)}"></div>
+    <div class="banner" style="${escAttr(bannerCSS(u))}"></div>
     <div class="prof under xprof${q?' noanim':''}">
       <div class="xprof-top">
         ${uav(u.id,84)}
@@ -9491,7 +9494,7 @@ function pushProfile(uid){
     const isMuted=!isBlocked && S.muted.includes(uid);
     const mine=isBlocked?[]:S.posts.filter(p=>p.u===uid && canSeePostAudience(p));
     body.innerHTML=`
-      <div class="banner" style="${bannerCSS(u)}"></div>
+      <div class="banner" style="${escAttr(bannerCSS(u))}"></div>
       <div class="prof under xprof">
         <div class="xprof-top">
           ${uav(u.id,84)}
@@ -11910,7 +11913,7 @@ function pushEdit(){
     </header>
     <div class="scroll flush js-scroll"><div class="editwrap" style="padding-top:14px">
       <h4 class="pick-h" style="margin:0 0 10px">プロフィール背景</h4>
-      <div class="banner-edit" id="edBanner" style="${bannerCSS(draft)}">
+      <div class="banner-edit" id="edBanner" style="${escAttr(bannerCSS(draft))}">
         <button class="campin" id="edBanCam" aria-label="背景画像を追加">${I.cam}</button>
       </div>
       <div class="imgrow">
