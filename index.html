@@ -4044,7 +4044,7 @@ html.kb-open .dm-sky-slot{bottom:auto !important; height:var(--kb-full-h,100%) !
    iroha v2.0 — app logic
    ========================================================= */
 /* app version — bump the minor by 1 per update (…2.9 → 2.10 → 2.11) */
-const APP_VER='15.8';
+const APP_VER='15.9';
 const DM_INPUT_MAX_H=170;   /* about 7 lines, then the DM field scrolls */
 
 
@@ -7049,6 +7049,27 @@ function auditPaint(){
     ${AUDIT.log.length>1?`<div class="ap-hist">これまで<br>${AUDIT.log.slice(1).map(x=>sum(x)).join('<br>')}</div>`:''}
     ${errHTML}`;
 }
+/* v15.9: the panel opens only for people the server lists (sql/debug-1-panel.sql,
+   iroha_can_debug: "am I listed", nothing about anyone else). Asked once per launch;
+   a failed request is asked again next time. Not a security boundary: the panel shows
+   only what this person can already see. In demo mode it opens only on this computer
+   (localhost) while developing. Closing an open panel always works. */
+let AUDIT_ALLOWED=null;
+async function auditPanelAllowed(){
+  if(AUDIT_ALLOWED!==null) return AUDIT_ALLOWED;
+  if(!CLOUD.enabled || !CLOUD.client) return /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  try{
+    const r=await CLOUD.client.rpc('iroha_can_debug');
+    if(r.error){ console.warn('[iroha audit] can debug',r.error.message||r.error); return false; }
+    AUDIT_ALLOWED=r.data===true;
+  }catch(_){ return false; }
+  return AUDIT_ALLOWED;
+}
+async function auditPanelTry(){
+  if($('#auditPanel')){ auditPanelToggle(); return; }
+  if(!(await auditPanelAllowed())) return;
+  haptic(8); auditPanelToggle();
+}
 /* 5 taps on the version label within 2 s open / close the panel.
    pointerup, not click: iOS does not send click for a plain span. */
 {
@@ -7057,7 +7078,7 @@ function auditPaint(){
     if(!(e.target instanceof Element) || !e.target.closest('.brand-ver')) return;
     const now=Date.now();
     if(now-first>2000){ taps=0; first=now; }
-    if(++taps>=5){ taps=0; first=0; haptic(8); auditPanelToggle(); }
+    if(++taps>=5){ taps=0; first=0; auditPanelTry(); }
   });
 }
 
@@ -7374,15 +7395,6 @@ async function cloudSetNotificationPrefs(){
     .eq('user_id',CLOUD.userId);
 
   if(r.error) throw r.error;
-}
-async function cloudSetProfileActive(active){
-  if(!CLOUD.enabled) return;
-  const value=!!active;
-  const r=await CLOUD.client.from('profiles')
-    .update({is_active:value})
-    .eq('id',CLOUD.userId);
-  if(r.error) throw r.error;
-  if(S.users.me) S.users.me.isActive=value;
 }
 /* v15.7 withdrawal (sql/withdraw-1-account.sql). The server does everything: the
    account is hidden at once, can be cancelled for 30 days from this device, and is
@@ -8023,11 +8035,6 @@ function unmarkPostRequested(pid){
   pid=String(pid||''); if(!pid) return;
   S.requestedPosts=S.requestedPosts.filter(id=>String(id)!==pid);
   const p=S.posts.find(x=>String(x.id)===pid); if(p) p.req=false;
-  savePrefs();
-}
-function resetRequestedPostsForRestart(){
-  S.requestedPosts=[];
-  S.posts.forEach(p=>{ p.req=false; });
   savePrefs();
 }
 /* v15.6: the 「話す」 button always reads 「話す」 (no 「済み」 state), like the message
