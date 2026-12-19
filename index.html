@@ -4069,6 +4069,50 @@ html.kb-open #nightSky{bottom:auto !important; height:var(--kb-full-h,100%) !imp
   font-size:14px; font-weight:600; line-height:1.55; resize:none;
 }
 .rp-sheet .bigbtn[disabled]{opacity:.42}
+
+/* ============================================================
+   v16.0 (step 2) — 夜空: 通知、DM 一覧、プロフィール、設定、投稿詳細も星空の上に
+   The tabs and pushed screens are see-through to the one sky (#nightSky). Rows sit on it
+   with no fill, as in light; grouped cards keep their (see-through) card colour.
+   Compose/reply modals and bottom sheets stay solid surfaces.
+   `html` raises these over the older night rules and the profile bar rules below them.
+   ============================================================ */
+html[data-theme="night"] .tabpane[data-pane="bell"],
+html[data-theme="night"] .tabpane[data-pane="chat"],
+html[data-theme="night"] .tabpane[data-pane="me"],
+html[data-theme="night"] .screen{
+  background:transparent;
+}
+html[data-theme="night"] .row,
+html[data-theme="night"] .rep,
+html[data-theme="night"] .pd-card,
+html[data-theme="night"] .screen .row,
+html[data-theme="night"] .screen .rep,
+html[data-theme="night"] .screen .pd-card,
+html[data-theme="night"] .screen .rd-chain{
+  background:transparent;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  box-shadow:none;
+}
+html[data-theme="night"] .row:active,
+html[data-theme="night"] .screen .row:active{background:rgba(230,225,245,.055)}
+html[data-theme="night"] .screen .gcard{background:var(--card)}
+html[data-theme="night"] .screen .gitem{background:transparent}
+html[data-theme="night"] .screen .gitem:active{background:var(--field)}
+/* screen bars: see-through like Home's, not the near-solid bar of before (the DM chat
+   keeps its own bars) */
+html[data-theme="night"] .screen:not([data-chat]) > .navbar,
+html[data-theme="night"] .screen .reply-dock,
+html[data-theme="night"] .screen:not([data-chat]) .composer-bar{
+  background:rgba(17,14,31,.58);
+}
+/* the profile bar, once the banner has scrolled away (light: solid white) */
+html[data-theme="night"] .xprof-screen.xprof-solid > .navbar{
+  background:rgba(17,14,31,.58) !important;
+  -webkit-backdrop-filter:saturate(135%) blur(24px) !important;
+  backdrop-filter:saturate(135%) blur(24px) !important;
+}
 </style>
 </head>
 <body>
